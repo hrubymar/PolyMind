@@ -3,7 +3,12 @@ const SERVICES = [
   { id: 'muse', name: 'Muse', ai: true, home: 'https://muse.ai', newChat: 'https://muse.ai/' },
   { id: 'cursor', name: 'Cursor', ai: true, home: 'https://cursor.com/agents', newChat: 'https://cursor.com/agents' },
   { id: 'github', name: 'GitHub', ai: false, home: 'https://github.com/' },
-  { id: 'azure', name: 'Azure DevOps', ai: false, home: 'https://dev.azure.com/' },
+  // Přímo přihlašovací vstup Azure DevOps: nepřihlášeného pošle na
+  // Microsoft login a po přihlášení vrátí na https://dev.azure.com/
+  // (samotné dev.azure.com nepřihlášeného přesměruje na marketingovou
+  // stránku azure.microsoft.com, kde Přihlásit se otevíralo prohlížeč).
+  { id: 'azure', name: 'Azure DevOps', ai: false,
+    home: 'https://app.vssps.visualstudio.com/_signin?realm=dev.azure.com&reply_to=https%3A%2F%2Fdev.azure.com%2F' },
 ];
 
 const DEFAULT_VISIBLE = { grok: true, muse: true, cursor: true, github: false, azure: false };

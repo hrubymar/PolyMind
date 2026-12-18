@@ -18,7 +18,11 @@ weby běží v plnohodnotném Chromiu a přihlášení zůstává uložené
   GitHubu a Azure DevOps — panel jako část obrazovky, nebo přepínač
   přes celou obrazovku — a rozdělení obrazovky na sloupce, řádky
   nebo čtverce (mřížku)
-- Azure DevOps panel míří na https://dev.azure.com/
+- Azure DevOps panel jde přes přihlašovací vstup
+  `app.vssps.visualstudio.com/_signin`, který po přihlášení vrátí na
+  https://dev.azure.com/ — samotné dev.azure.com nepřihlášeného
+  přesměruje na marketingovou stránku. Microsoft/Azure přihlašování
+  běží přímo v panelu, ne ve výchozím prohlížeči.
 - Autoupdate: aplikace po startu a každé 4 hodiny zkontroluje
   GitHub Releases tohoto repozitáře. Když je novější verze, ukáže
   proužek nahoře a po kliknutí stáhne a nainstaluje instalátor pro

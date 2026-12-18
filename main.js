@@ -1,41 +1,8 @@
 const { app, BrowserWindow, ipcMain, shell } = require('electron');
 const path = require('node:path');
 const { createUpdater } = require('./updater');
+const { windowOpenAction } = require('./nav');
 
-// Hosty, které smí otevřít okno uvnitř aplikace (chat + přihlašování).
-// Všechno ostatní se otevírá v systémovém prohlížeči.
-const INTERNAL_HOSTS = [
-  'grok.com',
-  'x.ai',
-  'x.com',
-  'twitter.com',
-  'muse.ai',
-  'facebook.com',
-  'instagram.com',
-  'meta.com',
-  'accounts.google.com',
-  'appleid.apple.com',
-  'cursor.com',
-  'github.com',
-  'dev.azure.com',
-  'visualstudio.com',
-  'microsoft.com',
-  'microsoftonline.com',
-  'login.live.com',
-  'live.com',
-];
-
-function isInternal(url) {
-  try {
-    const { hostname, protocol } = new URL(url);
-    if (protocol !== 'https:' && protocol !== 'http:') return false;
-    return INTERNAL_HOSTS.some(
-      (host) => hostname === host || hostname.endsWith(`.${host}`),
-    );
-  } catch {
-    return false;
-  }
-}
 
 function createWindow() {
   const win = new BrowserWindow({
@@ -97,7 +64,14 @@ app.whenReady().then(() => {
     );
 
     contents.setWindowOpenHandler(({ url }) => {
-      if (isInternal(url)) {
+      const action = windowOpenAction(url);
+      if (action === 'same-panel') {
+        // Microsoft/Azure přihlašování přímo v panelu, ne popup ani
+        // výchozí prohlížeč.
+        contents.loadURL(url);
+        return { action: 'deny' };
+      }
+      if (action === 'popup') {
         return {
           action: 'allow',
           overrideBrowserWindowOptions: {

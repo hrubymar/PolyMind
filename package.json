@@ -8,6 +8,7 @@
     "files": [
       "main.js",
       "updater.js",
+      "nav.js",
       "preload.js",
       "renderer/**",
       "package.json"
@@ -43,7 +44,7 @@
     "predist:win": "node scripts/generate-icon.js",
     "start": "electron ."
   },
-  "version": "0.4.0",
+  "version": "0.4.1",
   "homepage": "https://github.com/hrubymar/MyAIClient",
   "engines": {
     "node": ">=26"
