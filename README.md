@@ -32,11 +32,12 @@ weby běží v plnohodnotném Chromiu a přihlášení zůstává uložené
   danou platformu (Windows `.exe`, Linux `.deb` přes `pkexec`,
   AppImage přepíše sama sebe). Ruční kontrola i číslo verze jsou
   v Nastavení → Aktualizace.
-- U AI, které to dovolí, ukazuje pilulka nahoře i hlavička panelu
-  procenta využití limitu (Claude 5h/týden, ChatGPT/Codex 5h/týden,
-  Cursor plán, Grok dotazy v okně; u ostatních se procenta hledají
-  v textu stránky, jinak zůstane „–%“). Obnovuje se po načtení,
-  každých 5 minut, po odeslání zadání a kliknutím na procenta.
+- Po najetí na pilulku AI (nebo název panelu) se ukáže bublina
+  s procenty využití limitu a časem obnovení (Claude 5h/týden,
+  ChatGPT/Codex 5h/týden, Cursor plán, Grok týdenní limit a dotazy;
+  u ostatních se procenta hledají v textu stránky, třeba v nastavení
+  využití služby). Obnovuje se po načtení, každých 5 minut,
+  po odeslání zadání a při najetí.
   Čte se stejný endpoint, jaký používá webové UI služby, s tvým
   přihlášením v panelu — data nikam neodcházejí, ale endpointy nejsou
   oficiální a můžou se změnit.

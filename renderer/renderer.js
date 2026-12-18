@@ -73,9 +73,10 @@ for (const svc of SERVICES) {
   pane.id = `pane-${svc.id}`;
   pane.innerHTML = `
     <div class="pane-head">
-      <span class="dot" style="--svc:${svc.color}"></span>
-      <strong>${svc.name}</strong>
-      ${svc.ai ? `<span class="usage" data-usage-for="${svc.id}" title="Využití limitu — kliknutím obnovíš"><i class="usage-fill"></i><b>–%</b></span>` : ''}
+      <span class="pane-title" ${svc.ai ? `data-usage-hover="${svc.id}"` : ''}>
+        <span class="dot" style="--svc:${svc.color}"></span>
+        <strong>${svc.name}</strong>
+      </span>
       <span class="spacer"></span>
       <button data-act="back" title="Zpět">←</button>
       <button data-act="forward" title="Vpřed">→</button>
@@ -166,19 +167,7 @@ function makeToggle(container, svc, state, onChange, withUsage = false) {
   name.className = 'toggle-name';
   name.textContent = svc.name;
   label.append(box, dot, name);
-  if (withUsage && svc.ai) {
-    const badge = document.createElement('span');
-    badge.className = 'usage';
-    badge.dataset.usageFor = svc.id;
-    badge.title = 'Využití limitu — kliknutím obnovíš';
-    badge.innerHTML = '<i class="usage-fill"></i><b>–%</b>';
-    badge.addEventListener('click', (event) => {
-      event.preventDefault();
-      event.stopPropagation();
-      refreshUsage(svc);
-    });
-    label.appendChild(badge);
-  }
+  if (withUsage && svc.ai) attachUsageHover(label, svc);
   container.appendChild(label);
   return box;
 }
@@ -206,7 +195,6 @@ function renderToggles() {
       localStorage.setItem('sendTo', JSON.stringify(sendTo));
     });
   }
-  for (const svc of SERVICES) paintUsage(svc.id);
 }
 renderToggles();
 
@@ -493,38 +481,129 @@ window.addEventListener('keydown', (event) => {
 // Zkratky zachycené v hlavním procesu, když je fokus uvnitř webview.
 window.desktop?.onToggleService(toggleService);
 
-// --- Využití limitů (procenta) --------------------------------------------
+// --- Využití limitů (bublina po najetí) -----------------------------------
 //
-// Kde to služba dovolí, přečteme využití limitu přímo v jejím panelu
-// (stejný endpoint, jaký používá její vlastní webové UI, s přihlášením
-// uživatele — data nikam neodcházejí). Kde endpoint neznáme, zkusíme
-// najít procenta v textu stránky (třeba v nastavení služby).
-// Když se nic nenajde, badge zůstane „–%“.
+// Procenta se nezobrazují přímo v tlačítkách; po najetí na pilulku AI
+// (nebo název panelu) se ukáže bublina s využitím a časem obnovení.
+// Data čteme uvnitř panelu služby, stejným endpointem jako její vlastní
+// webové UI, s přihlášením uživatele — nikam neodcházejí. Kde endpoint
+// neznáme, hledáme procenta v textu stránky (třeba v nastavení služby).
 
-function paintUsage(id) {
-  const usage = usageState[id];
-  document.querySelectorAll(`[data-usage-for="${id}"]`).forEach((el) => {
-    const label = el.querySelector('b');
-    if (!usage || !Number.isFinite(usage.percent)) {
-      label.textContent = '–%';
-      el.className = 'usage unknown';
-      el.style.setProperty('--usage', '0%');
-      return;
+function fmtPercent(value) {
+  if (!Number.isFinite(value)) return '– %';
+  const v = Math.max(0, Math.min(100, value));
+  if (v > 0 && v < 10 && v % 1 !== 0) return `${v.toFixed(1).replace('.', ',')} %`;
+  return `${Math.round(v)} %`;
+}
+
+function fmtReset(reset) {
+  if (!reset) return null;
+  if (typeof reset === 'string' && !/^\d{4}-\d{2}-\d{2}/.test(reset)) return reset;
+  const date = new Date(reset);
+  if (Number.isNaN(date.getTime())) return null;
+  return new Intl.DateTimeFormat('cs-CZ', {
+    weekday: 'short', day: 'numeric', month: 'numeric',
+    hour: '2-digit', minute: '2-digit',
+  }).format(date);
+}
+
+function setUsage(id, usage) {
+  usageState[id] = usage;
+  if (tooltipServiceId === id) renderUsageTooltip();
+}
+
+// --- Bublina ---------------------------------------------------------------
+
+let tooltipServiceId = null;
+let tooltipAnchor = null;
+
+function usageTooltipEl() {
+  return document.getElementById('usage-tooltip');
+}
+
+function renderUsageTooltip() {
+  const el = usageTooltipEl();
+  const svc = SERVICES.find((s) => s.id === tooltipServiceId);
+  if (!el || !svc || !tooltipAnchor) return;
+  const usage = usageState[svc.id];
+  el.innerHTML = '';
+  el.style.setProperty('--svc', svc.color);
+
+  const head = document.createElement('div');
+  head.className = 'tip-head';
+  const dot = document.createElement('span');
+  dot.className = 'dot';
+  const title = document.createElement('strong');
+  title.textContent = svc.name;
+  head.append(dot, title);
+  el.appendChild(head);
+
+  if (!usage || !Array.isArray(usage.lines) || usage.lines.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'tip-empty';
+    empty.textContent = 'Využití se nepodařilo zjistit. Zkus v panelu otevřít nastavení využití a najet sem znovu.';
+    el.appendChild(empty);
+  } else {
+    for (const line of usage.lines) {
+      const row = document.createElement('div');
+      row.className = 'tip-row';
+      const top = document.createElement('div');
+      top.className = 'tip-row-top';
+      const label = document.createElement('span');
+      label.textContent = line.label;
+      const value = document.createElement('b');
+      value.textContent = fmtPercent(line.percent);
+      top.append(label, value);
+      const bar = document.createElement('div');
+      bar.className = 'tip-bar';
+      const fill = document.createElement('i');
+      const pct = Math.max(0, Math.min(100, line.percent || 0));
+      fill.style.width = `${pct}%`;
+      fill.className = pct >= 85 ? 'high' : pct >= 60 ? 'mid' : 'low';
+      bar.appendChild(fill);
+      row.append(top, bar);
+      const reset = fmtReset(line.reset);
+      if (reset) {
+        const resetEl = document.createElement('div');
+        resetEl.className = 'tip-reset';
+        resetEl.textContent = `Obnoví se ${reset}`;
+        row.appendChild(resetEl);
+      }
+      el.appendChild(row);
     }
-    const percent = Math.max(0, Math.min(100, usage.percent));
-    label.textContent = `${Math.round(percent)} %`;
-    el.className = 'usage' + (percent >= 85 ? ' high' : percent >= 60 ? ' mid' : ' low');
-    el.style.setProperty('--usage', `${percent}%`);
-    el.title = usage.detail || 'Využití limitu — kliknutím obnovíš';
+    if (usage.note) {
+      const note = document.createElement('div');
+      note.className = 'tip-note';
+      note.textContent = usage.note;
+      el.appendChild(note);
+    }
+  }
+
+  el.hidden = false;
+}
+
+const usageLastRefresh = {};
+function attachUsageHover(el, svc) {
+  el.addEventListener('mouseenter', () => {
+    tooltipServiceId = svc.id;
+    tooltipAnchor = el;
+    renderUsageTooltip();
+    const last = usageLastRefresh[svc.id] || 0;
+    if (!usageState[svc.id] || Date.now() - last > 60000) {
+      refreshUsage(svc);
+    }
+  });
+  el.addEventListener('mouseleave', () => {
+    if (tooltipServiceId === svc.id) {
+      tooltipServiceId = null;
+      tooltipAnchor = null;
+      usageTooltipEl().hidden = true;
+    }
   });
 }
 
-function setUsage(id, percent, detail) {
-  usageState[id] = { percent, detail };
-  paintUsage(id);
-}
-
-// Skript spuštěný uvnitř stránky služby; vrací { percent, detail } nebo null.
+// Skript spuštěný uvnitř stránky služby;
+// vrací { lines: [{ label, percent, reset }], note } nebo null.
 function buildUsageScript(svc) {
   const providers = {
     claude: `
@@ -538,13 +617,13 @@ function buildUsageScript(svc) {
             const v = w && w.utilization;
             return Number.isFinite(v) ? (v < 1 ? v * 100 : v) : null;
           };
+          const lines = [];
           const five = pct(u.five_hour), week = pct(u.seven_day);
-          if (five !== null || week !== null) {
-            const parts = [];
-            if (five !== null) parts.push('5h okno ' + Math.round(five) + ' %');
-            if (week !== null) parts.push('týden ' + Math.round(week) + ' %');
-            return { percent: five !== null ? five : week, detail: 'Claude: ' + parts.join(' · ') };
-          }
+          if (five !== null) lines.push({ label: '5hodinové okno', percent: five,
+            reset: u.five_hour.resets_at || null });
+          if (week !== null) lines.push({ label: 'Týdenní limit', percent: week,
+            reset: u.seven_day.resets_at || null });
+          if (lines.length) return { lines };
         }
       }`,
     chatgpt: `
@@ -558,17 +637,16 @@ function buildUsageScript(svc) {
             });
             if (!res.ok) continue;
             const u = await res.json();
-            const primary = u.rate_limit && u.rate_limit.primary_window;
-            const secondary = u.rate_limit && u.rate_limit.secondary_window;
-            const p = primary && primary.used_percent;
-            const s2 = secondary && secondary.used_percent;
-            if (Number.isFinite(p) || Number.isFinite(s2)) {
-              const parts = [];
-              if (Number.isFinite(p)) parts.push('5h okno ' + Math.round(p) + ' %');
-              if (Number.isFinite(s2)) parts.push('týden ' + Math.round(s2) + ' %');
-              return { percent: Number.isFinite(p) ? p : s2,
-                detail: 'ChatGPT/Codex: ' + parts.join(' · ') };
-            }
+            const lines = [];
+            const win = (w, label) => {
+              if (w && Number.isFinite(w.used_percent)) {
+                lines.push({ label, percent: w.used_percent,
+                  reset: w.reset_at ? w.reset_at * 1000 : null });
+              }
+            };
+            win(u.rate_limit && u.rate_limit.primary_window, '5hodinové okno');
+            win(u.rate_limit && u.rate_limit.secondary_window, 'Týdenní limit');
+            if (lines.length) return { lines, note: 'Limity ChatGPT / Codex' };
           }
         }
       }`,
@@ -579,37 +657,127 @@ function buildUsageScript(svc) {
           const u = await res.json();
           const plan = u.individualUsage && u.individualUsage.plan;
           const overall = u.individualUsage && u.individualUsage.overall;
+          const reset = u.billingCycleEnd || (plan && plan.billingCycleEnd) || null;
+          const lines = [];
           if (plan && Number.isFinite(plan.totalPercentUsed)) {
-            const parts = ['celkem ' + Math.round(plan.totalPercentUsed) + ' %'];
-            if (Number.isFinite(plan.autoPercentUsed)) parts.push('Cursor modely ' + Math.round(plan.autoPercentUsed) + ' %');
-            if (Number.isFinite(plan.apiPercentUsed)) parts.push('ostatní modely ' + Math.round(plan.apiPercentUsed) + ' %');
-            return { percent: plan.totalPercentUsed, detail: 'Cursor: ' + parts.join(' · ') };
+            lines.push({ label: 'Plán celkem', percent: plan.totalPercentUsed, reset });
+            if (Number.isFinite(plan.autoPercentUsed)) {
+              lines.push({ label: 'Cursor modely', percent: plan.autoPercentUsed, reset });
+            }
+            if (Number.isFinite(plan.apiPercentUsed)) {
+              lines.push({ label: 'Ostatní modely', percent: plan.apiPercentUsed, reset });
+            }
+            return { lines, note: 'Fakturační období' };
           }
           if (overall && overall.limit > 0) {
-            return { percent: (overall.used / overall.limit) * 100, detail: 'Cursor: využití plánu' };
+            return { lines: [{ label: 'Plán celkem',
+              percent: (overall.used / overall.limit) * 100, reset }] };
           }
         }
       }`,
     grok: `
       if (location.hostname.endsWith('grok.com')) {
-        for (const body of [{ requestKind: 'DEFAULT', modelName: 'grok-4' }, { modelName: 'grok-4' }]) {
+        const lines = [];
+        // Týdenní limit Premium: stejný gRPC-web endpoint jako Nastavení → Využití.
+        try {
+          const frame = new Uint8Array([0, 0, 0, 0, 0]);
+          const res = await fetch('/grok_api_v2.GrokBuildBilling/GetGrokCreditsConfig', {
+            method: 'POST',
+            credentials: 'include',
+            headers: { 'Content-Type': 'application/grpc-web+proto', 'X-Grpc-Web': '1' },
+            body: frame,
+          });
+          if (res.ok) {
+            const buf = new Uint8Array(await res.arrayBuffer());
+            const readVarint = (b, pos) => {
+              let value = 0n, shift = 0n;
+              while (pos < b.length) {
+                const byte = b[pos++];
+                value |= BigInt(byte & 0x7f) << shift;
+                if (!(byte & 0x80)) break;
+                shift += 7n;
+              }
+              return [value, pos];
+            };
+            const fields = (b) => {
+              const out = [];
+              let pos = 0;
+              while (pos < b.length) {
+                let tag; [tag, pos] = readVarint(b, pos);
+                const num = Number(tag >> 3n), wire = Number(tag & 7n);
+                if (wire === 0) { let v; [v, pos] = readVarint(b, pos); out.push([num, wire, v]); }
+                else if (wire === 5) { out.push([num, wire, b.slice(pos, pos + 4)]); pos += 4; }
+                else if (wire === 1) { out.push([num, wire, b.slice(pos, pos + 8)]); pos += 8; }
+                else if (wire === 2) {
+                  let len; [len, pos] = readVarint(b, pos);
+                  out.push([num, wire, b.slice(pos, pos + Number(len))]);
+                  pos += Number(len);
+                } else break;
+              }
+              return out;
+            };
+            // gRPC-web rámce: 1 B příznak + 4 B délka; příznak 0x80 = trailer.
+            let pos = 0, message = null;
+            while (pos + 5 <= buf.length) {
+              const flag = buf[pos];
+              const len = (buf[pos + 1] << 24) | (buf[pos + 2] << 16) |
+                (buf[pos + 3] << 8) | buf[pos + 4];
+              if (!(flag & 0x80)) message = buf.slice(pos + 5, pos + 5 + len);
+              pos += 5 + len;
+            }
+            if (message) {
+              const top = fields(message);
+              const configField = top.find(([n, w]) => n === 1 && w === 2);
+              if (configField) {
+                const config = fields(configField[2]);
+                let percent = null, reset = null;
+                for (const [num, wire, value] of config) {
+                  if (num === 1 && wire === 5) {
+                    percent = new DataView(value.buffer, value.byteOffset, 4).getFloat32(0, true);
+                  }
+                  if ((num === 5 || num === 8) && wire === 2) {
+                    const inner = fields(value);
+                    const tsField = num === 5
+                      ? inner.find(([n, w]) => n === 1 && w === 0)
+                      : null;
+                    const endField = num === 8
+                      ? inner.find(([n, w]) => n === 3 && w === 2)
+                      : null;
+                    const ts = tsField || (endField
+                      ? fields(endField[2]).find(([n, w]) => n === 1 && w === 0)
+                      : null);
+                    if (ts) reset = Number(ts[2]) * 1000;
+                  }
+                }
+                if (Number.isFinite(percent)) {
+                  lines.push({ label: 'Týdenní limit', percent, reset });
+                }
+              }
+            }
+          }
+        } catch (e) { /* zkusíme aspoň dotazy */ }
+        // Dotazy v krátkém okně.
+        try {
           const res = await fetch('/rest/rate-limits', {
             method: 'POST',
             credentials: 'include',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(body),
+            body: JSON.stringify({ requestKind: 'DEFAULT', modelName: 'grok-4' }),
           });
-          if (!res.ok) continue;
-          const u = await res.json();
-          if (u.totalQueries > 0 && Number.isFinite(u.remainingQueries)) {
-            const hours = u.windowSizeSeconds ? Math.round(u.windowSizeSeconds / 3600) : null;
-            return {
-              percent: ((u.totalQueries - u.remainingQueries) / u.totalQueries) * 100,
-              detail: 'Grok: zbývá ' + u.remainingQueries + '/' + u.totalQueries +
-                ' dotazů' + (hours ? ' v ' + hours + 'h okně' : ''),
-            };
+          if (res.ok) {
+            const u = await res.json();
+            if (u.totalQueries > 0 && Number.isFinite(u.remainingQueries)) {
+              const hours = u.windowSizeSeconds ? Math.round(u.windowSizeSeconds / 3600) : null;
+              lines.push({
+                label: 'Dotazy' + (hours ? ' (' + hours + 'h okno)' : '') +
+                  ' — zbývá ' + u.remainingQueries + '/' + u.totalQueries,
+                percent: ((u.totalQueries - u.remainingQueries) / u.totalQueries) * 100,
+                reset: null,
+              });
+            }
           }
-        }
+        } catch (e) { /* nic */ }
+        if (lines.length) return { lines };
       }`,
   };
   return `(async () => {
@@ -619,17 +787,20 @@ function buildUsageScript(svc) {
     try {
       const text = (document.body && document.body.innerText || '').slice(0, 60000);
       const patterns = [
-        /(\\d{1,3}(?:[.,]\\d+)?)\\s*%\\s*(?:used|využito|of your limit|z limitu|of limit)/i,
-        /(?:usage|využití|limit|quota|kvóta)[^\\n%]{0,48}?(\\d{1,3}(?:[.,]\\d+)?)\\s*%/i,
+        /(\\d{1,3}(?:[.,]\\d+)?)\\s*%\\s*(?:využito|used|of your limit|z limitu|of limit)/i,
+        /(?:využito|used)\\s*:?\\s*(\\d{1,3}(?:[.,]\\d+)?)\\s*%/i,
+        /(?:usage|využití|limit|quota|kvóta)[^%]{0,80}?(\\d{1,3}(?:[.,]\\d+)?)\\s*%/i,
       ];
       for (const re of patterns) {
         const m = text.match(re);
-        if (m) {
-          const percent = parseFloat(m[1].replace(',', '.'));
-          if (percent >= 0 && percent <= 100) {
-            return { percent, detail: 'Využití limitu podle stránky služby' };
-          }
-        }
+        if (!m) continue;
+        const percent = parseFloat(m[1].replace(',', '.'));
+        if (!(percent >= 0 && percent <= 100)) continue;
+        const resetMatch = text.match(/obnoví\\s+(?:se\\s+)?([^\\n]{0,42})/i) ||
+          text.match(/resets?\\s+(?:at\\s+|on\\s+)?([^\\n]{0,42})/i);
+        return { lines: [{ label: 'Využití limitu', percent,
+          reset: resetMatch ? resetMatch[1].trim().replace(/\\.$/, '') : null }],
+          note: 'Podle stránky služby' };
       }
     } catch (e) { /* nic */ }
     return null;
@@ -642,16 +813,17 @@ async function refreshUsage(svc) {
   const view = views[svc.id];
   if (!view || typeof view.executeJavaScript !== 'function') return;
   usageRefreshing.add(svc.id);
+  usageLastRefresh[svc.id] = Date.now();
   try {
     const result = await Promise.race([
       view.executeJavaScript(buildUsageScript(svc)),
       new Promise((resolve) => setTimeout(() => resolve(null), 15000)),
     ]);
-    if (result && Number.isFinite(result.percent)) {
-      setUsage(svc.id, result.percent, result.detail);
+    if (result && Array.isArray(result.lines) && result.lines.length) {
+      setUsage(svc.id, result);
     }
   } catch {
-    // Panel ještě není načtený nebo služba endpoint změnila; badge necháme být.
+    // Panel ještě není načtený nebo služba endpoint změnila; bublinu necháme být.
   } finally {
     usageRefreshing.delete(svc.id);
   }
@@ -661,15 +833,16 @@ function refreshAllUsage() {
   for (const svc of SERVICES) refreshUsage(svc);
 }
 
-// Po načtení panelu a pak každých 5 minut.
+// Po načtení panelu a pak každých 5 minut; navíc při najetí na pilulku.
 for (const svc of SERVICES) {
   if (!svc.ai) continue;
   views[svc.id].addEventListener('did-finish-load', () => {
     setTimeout(() => refreshUsage(svc), 2500);
   });
+  const title = panes[svc.id].querySelector('[data-usage-hover]');
+  if (title) attachUsageHover(title, svc);
 }
 setInterval(refreshAllUsage, 5 * 60 * 1000);
-
 
 // --- Aktualizace ----------------------------------------------------------
 
