@@ -32,6 +32,10 @@ weby běží v plnohodnotném Chromiu a přihlášení zůstává uložené
   danou platformu (Windows `.exe`, Linux `.deb` přes `pkexec`,
   AppImage přepíše sama sebe). Ruční kontrola i číslo verze jsou
   v Nastavení → Aktualizace.
+- Dvojklik na pilulku roztáhne panel přes celou obrazovku a překryje
+  vše ostatní; zpět dvojklikem, tlačítkem ⛶ v hlavičce panelu nebo Esc.
+  GitHub a Azure DevOps jsou v liště oddělené od AI částí „Dev“.
+  Nová konverzace a Nastavení jsou jen ikony.
 - Po najetí na pilulku AI (nebo název panelu) se ukáže bublina
   s procenty využití limitu a časem obnovení (Claude 5h/týden,
   ChatGPT/Codex 5h/týden, Cursor plán, Grok týdenní limit a dotazy;

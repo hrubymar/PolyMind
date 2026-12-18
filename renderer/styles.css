@@ -119,46 +119,6 @@ body { display: flex; flex-direction: column; }
 .toggle.active .dot { opacity: 1; box-shadow: 0 0 8px var(--svc); }
 .toggle.non-ai { font-weight: 500; }
 
-/* Bublina s využitím limitu po najetí na pilulku AI. */
-/* Není to plovoucí bublina: webview panely by ji překryly, takže je to
-   proužek pod horní lištou, který se ukáže po najetí na pilulku. */
-#usage-tooltip {
-  --svc: #3d5afe;
-  display: flex;
-  align-items: flex-start;
-  flex-wrap: wrap;
-  gap: 6px 34px;
-  padding: 10px 16px 12px;
-  background: linear-gradient(180deg, rgba(26, 31, 52, .98), rgba(14, 17, 29, .98));
-  border-bottom: 1px solid color-mix(in srgb, var(--svc) 55%, transparent);
-  box-shadow: inset 0 12px 24px -18px color-mix(in srgb, var(--svc) 80%, transparent);
-  pointer-events: none;
-  font-size: 13px;
-}
-#usage-tooltip[hidden] { display: none; }
-.tip-head { display: flex; align-items: center; gap: 8px; padding-top: 1px; }
-.tip-head .dot {
-  width: 9px; height: 9px; border-radius: 50%;
-  background: var(--svc); box-shadow: 0 0 8px var(--svc);
-}
-.tip-head strong { font-size: 14px; }
-.tip-row { min-width: 230px; flex: 0 1 300px; }
-.tip-row:last-child { margin-bottom: 2px; }
-.tip-row-top { display: flex; justify-content: space-between; gap: 10px; color: #c6cde0; }
-.tip-row-top b { color: #fff; font-variant-numeric: tabular-nums; }
-.tip-bar {
-  height: 6px; margin-top: 5px;
-  background: rgba(255, 255, 255, .09);
-  border-radius: 999px; overflow: hidden;
-}
-.tip-bar i { display: block; height: 100%; border-radius: 999px; transition: width .5s ease; }
-.tip-bar i.low { background: linear-gradient(90deg, #0ea5e9, #34d399); }
-.tip-bar i.mid { background: linear-gradient(90deg, #f59e0b, #fbbf24); }
-.tip-bar i.high { background: linear-gradient(90deg, #ef4444, #f472b6); }
-.tip-reset { margin-top: 4px; color: #8b93a5; font-size: 12px; }
-.tip-note { align-self: center; color: #6b7288; font-size: 11.5px; }
-.tip-empty { color: #9aa3b8; line-height: 1.45; }
-.pane-title { display: inline-flex; align-items: center; gap: 8px; }
 
 button {
   background: rgba(255, 255, 255, .05);
@@ -180,7 +140,35 @@ button[aria-pressed="true"] {
   box-shadow: 0 4px 18px -4px rgba(124, 58, 237, .8);
 }
 button:disabled { opacity: .55; cursor: default; transform: none; }
-#composer-toggle, #settings-toggle { white-space: nowrap; }
+.icon-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 38px; height: 38px;
+  padding: 0;
+  border-radius: 50%;
+}
+.icon-button svg { display: block; }
+
+/* Logické oddělení GitHubu a Azure DevOps od AI pilulek. */
+.toggle-separator {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 4px 0 10px;
+  color: #6b7288;
+}
+.toggle-separator i {
+  width: 1px; height: 24px;
+  background: linear-gradient(180deg, transparent, rgba(255,255,255,.35), transparent);
+}
+.toggle-separator em {
+  font-style: normal;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: .1em;
+  text-transform: uppercase;
+}
 
 /* --- Banner aktualizace --------------------------------------------------- */
 
@@ -331,3 +319,15 @@ webview { display: flex; width: 100%; height: 100%; min-height: 0; border: 0; ba
   .toggle { padding: 6px 10px 6px 9px; font-size: 13px; }
 }
 .brand { margin-left: 7px; }
+
+
+/* Panel přes celou obrazovku (dvojklik na pilulku). */
+.pane.maximized {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  background: #0b0e17;
+}
+.pane .unmaximize { display: none; }
+.pane.maximized .unmaximize { display: inline-block; }
+.pane-title { display: inline-flex; align-items: center; gap: 8px; }

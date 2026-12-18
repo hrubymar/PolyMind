@@ -82,6 +82,7 @@ for (const svc of SERVICES) {
       <button data-act="forward" title="Vpřed">→</button>
       <button data-act="reload" title="Obnovit">⟳</button>
       <button data-act="home" title="Domů">⌂</button>
+      <button data-act="unmaximize" class="unmaximize" title="Zpět na panely (Esc)">⛶</button>
     </div>`;
   const view = document.createElement('webview');
   view.id = `view-${svc.id}`;
@@ -100,9 +101,35 @@ for (const svc of SERVICES) {
       if (act === 'forward' && view.canGoForward()) view.goForward();
       if (act === 'reload') view.reload();
       if (act === 'home') view.loadURL(svc.home);
+      if (act === 'unmaximize') setMaximized(null);
     });
   });
 }
+
+let maximizedId = null;
+function setMaximized(id) {
+  maximizedId = id;
+  if (id) {
+    const svc = SERVICES.find((s) => s.id === id);
+    if (svc && !svc.ai && settings.devBehavior === 'full') {
+      fullService = null;
+    }
+    visible[id] = true;
+    hideUsageTooltip();
+  }
+  for (const svc of SERVICES) {
+    panes[svc.id].classList.toggle('maximized', svc.id === id);
+  }
+  document.body.classList.toggle('has-maximized', !!id);
+  applyVisible();
+  if (id) panes[id].classList.remove('hidden');
+}
+window.desktop?.onEscapeMaximized?.(() => {
+  if (maximizedId) setMaximized(null);
+});
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape' && maximizedId) setMaximized(null);
+});
 
 function isShown(svc) {
   if (!isEnabled(svc)) return false;
@@ -167,7 +194,14 @@ function makeToggle(container, svc, state, onChange, withUsage = false) {
   name.className = 'toggle-name';
   name.textContent = svc.name;
   label.append(box, dot, name);
-  if (withUsage && svc.ai) attachUsageHover(label, svc);
+  if (withUsage) {
+    if (svc.ai) attachUsageHover(label, svc);
+    label.title = 'Kliknutím zobrazit/skrýt, dvojklikem přes celou obrazovku';
+    label.addEventListener('dblclick', (event) => {
+      event.preventDefault();
+      setMaximized(maximizedId === svc.id ? null : svc.id);
+    });
+  }
   container.appendChild(label);
   return box;
 }
@@ -185,7 +219,14 @@ function renderToggles() {
   const orderedAi = settings.order
     .map((id) => SERVICES.find((s) => s.id === id))
     .filter((svc) => svc && isEnabled(svc));
+  const separator = document.createElement('span');
+  separator.className = 'toggle-separator';
+  separator.setAttribute('aria-hidden', 'true');
+  separator.innerHTML = '<i></i><em>Dev</em>';
   for (const svc of [...orderedAi, ...SERVICES.filter((s) => !s.ai)]) {
+    if (!svc.ai && separator.parentNode !== showToggles) {
+      showToggles.appendChild(separator);
+    }
     showBoxes[svc.id] = makeToggle(showToggles, svc, visible,
       (checked) => onShowToggle(svc, checked), true);
   }
@@ -509,96 +550,71 @@ function fmtReset(reset) {
 
 function setUsage(id, usage) {
   usageState[id] = usage;
-  if (tooltipServiceId === id) renderUsageTooltip();
+  if (tooltipServiceId === id && tooltipVisible) renderUsageTooltip();
 }
 
 // --- Bublina ---------------------------------------------------------------
 
 let tooltipServiceId = null;
 let tooltipAnchor = null;
-
-function usageTooltipEl() {
-  return document.getElementById('usage-tooltip');
-}
+let tooltipVisible = false;
+let tooltipShowTimer = null;
+let tooltipHideTimer = null;
 
 function renderUsageTooltip() {
-  const el = usageTooltipEl();
   const svc = SERVICES.find((s) => s.id === tooltipServiceId);
-  if (!el || !svc || !tooltipAnchor) return;
+  if (!svc || !tooltipAnchor || !window.desktop?.usageTooltipShow) return;
   const usage = usageState[svc.id];
-  el.innerHTML = '';
-  el.style.setProperty('--svc', svc.color);
+  const lines = (usage && Array.isArray(usage.lines) ? usage.lines : []).map((line) => ({
+    label: line.label,
+    percent: line.percent,
+    percentText: fmtPercent(line.percent),
+    resetText: fmtReset(line.reset),
+  }));
+  const rect = tooltipAnchor.getBoundingClientRect();
+  const height = 84 + (lines.length
+    ? lines.reduce((sum, line) => sum + (line.resetText ? 58 : 42), 0) +
+      (usage.note ? 22 : 0)
+    : 62);
+  tooltipVisible = true;
+  window.desktop.usageTooltipShow({
+    name: svc.name,
+    color: svc.color,
+    lines,
+    note: usage?.note || null,
+    x: rect.left - 10,
+    y: rect.bottom + 2,
+    height,
+  });
+}
 
-  const head = document.createElement('div');
-  head.className = 'tip-head';
-  const dot = document.createElement('span');
-  dot.className = 'dot';
-  const title = document.createElement('strong');
-  title.textContent = svc.name;
-  head.append(dot, title);
-  el.appendChild(head);
-
-  if (!usage || !Array.isArray(usage.lines) || usage.lines.length === 0) {
-    const empty = document.createElement('div');
-    empty.className = 'tip-empty';
-    empty.textContent = 'Využití se nepodařilo zjistit. Zkus v panelu otevřít nastavení využití a najet sem znovu.';
-    el.appendChild(empty);
-  } else {
-    for (const line of usage.lines) {
-      const row = document.createElement('div');
-      row.className = 'tip-row';
-      const top = document.createElement('div');
-      top.className = 'tip-row-top';
-      const label = document.createElement('span');
-      label.textContent = line.label;
-      const value = document.createElement('b');
-      value.textContent = fmtPercent(line.percent);
-      top.append(label, value);
-      const bar = document.createElement('div');
-      bar.className = 'tip-bar';
-      const fill = document.createElement('i');
-      const pct = Math.max(0, Math.min(100, line.percent || 0));
-      fill.style.width = `${pct}%`;
-      fill.className = pct >= 85 ? 'high' : pct >= 60 ? 'mid' : 'low';
-      bar.appendChild(fill);
-      row.append(top, bar);
-      const reset = fmtReset(line.reset);
-      if (reset) {
-        const resetEl = document.createElement('div');
-        resetEl.className = 'tip-reset';
-        resetEl.textContent = `Obnoví se ${reset}`;
-        row.appendChild(resetEl);
-      }
-      el.appendChild(row);
-    }
-    if (usage.note) {
-      const note = document.createElement('div');
-      note.className = 'tip-note';
-      note.textContent = usage.note;
-      el.appendChild(note);
-    }
-  }
-
-  el.hidden = false;
+function hideUsageTooltip() {
+  tooltipVisible = false;
+  tooltipServiceId = null;
+  tooltipAnchor = null;
+  window.desktop?.usageTooltipHide?.();
 }
 
 const usageLastRefresh = {};
 function attachUsageHover(el, svc) {
   el.addEventListener('mouseenter', () => {
+    clearTimeout(tooltipHideTimer);
     tooltipServiceId = svc.id;
     tooltipAnchor = el;
-    renderUsageTooltip();
     const last = usageLastRefresh[svc.id] || 0;
     if (!usageState[svc.id] || Date.now() - last > 60000) {
       refreshUsage(svc);
     }
+    // Když už bublina svítí, jen přepneme obsah; jinak krátká prodleva,
+    // aby při přejetí přes pilulky neblikala.
+    clearTimeout(tooltipShowTimer);
+    if (tooltipVisible) renderUsageTooltip();
+    else tooltipShowTimer = setTimeout(renderUsageTooltip, 280);
   });
   el.addEventListener('mouseleave', () => {
-    if (tooltipServiceId === svc.id) {
-      tooltipServiceId = null;
-      tooltipAnchor = null;
-      usageTooltipEl().hidden = true;
-    }
+    clearTimeout(tooltipShowTimer);
+    clearTimeout(tooltipHideTimer);
+    tooltipHideTimer = setTimeout(hideUsageTooltip, 180);
   });
 }
 
