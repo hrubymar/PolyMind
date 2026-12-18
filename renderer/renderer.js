@@ -430,6 +430,10 @@ function applyComposer() {
   if (composerOpen) promptEl.focus();
 }
 
+document.getElementById('kofi-button').addEventListener('click', () => {
+  window.desktop?.openExternal('https://ko-fi.com/hrubymar');
+});
+
 composerToggle.addEventListener('click', () => {
   composerOpen = !composerOpen;
   applyComposer();
@@ -485,7 +489,7 @@ function buildInjectScript(text, serviceId) {
 
     let input = null;
     for (let i = 0; i < 60 && !input; i++) { input = findInput(); if (!input) await sleep(250); }
-    if (!input) return { ok: false, detail: ${JSON.stringify(t('noInput'))} };
+    if (!input) return JSON.stringify({ ok: false, detail: ${JSON.stringify(t('noInput'))} });
 
     input.focus();
     await sleep(200);
@@ -507,7 +511,7 @@ function buildInjectScript(text, serviceId) {
     }
     await sleep(500);
     if (!valueOf(input).includes(TEXT.slice(0, 20))) {
-      return { ok: false, detail: ${JSON.stringify(t('insertFailed'))} };
+      return JSON.stringify({ ok: false, detail: ${JSON.stringify(t('insertFailed'))} });
     }
     input.focus();
 
@@ -533,7 +537,7 @@ function buildInjectScript(text, serviceId) {
       return { b, score, r };
     }).filter((c) => c.score >= 0).sort((a, b) => b.score - a.score);
     const best = scored[0];
-    return {
+    return JSON.stringify({
       ok: true,
       filled: true,
       url: location.href,
@@ -541,7 +545,7 @@ function buildInjectScript(text, serviceId) {
         x: Math.round(best.r.left + best.r.width / 2),
         y: Math.round(best.r.top + best.r.height / 2),
       } : null,
-    };
+    });
   })()`;
 }
 
@@ -586,14 +590,28 @@ async function sendToService(svc, text) {
   const loaded = waitForLoad(view);
   view.loadURL(newChatUrl(svc, text));
   await loaded;
-  const filled = await Promise.race([
-    view.executeJavaScript(buildInjectScript(text, svc.id)),
-    new Promise((resolve) => setTimeout(
-      () => resolve({ ok: false, detail: t('timeout') }), 30000)),
-  ]);
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  let filled;
+  try {
+    const raw = await Promise.race([
+      view.executeJavaScript(buildInjectScript(text, svc.id)),
+      new Promise((resolve) => setTimeout(
+        () => resolve(JSON.stringify({ ok: false, detail: t('timeout') })), 30000)),
+    ]);
+    filled = typeof raw === 'string' ? JSON.parse(raw) : raw;
+  } catch (err) {
+    // Stránka během injekce navigovala (auto-submit, nový chat) a
+    // výsledek nešel přenést; ověř, jestli se zadání odeslalo.
+    await sleep(1200);
+    try {
+      const sent = await view.executeJavaScript(
+        buildCheckSentScript(text, newChatUrl(svc, text)));
+      if (sent) return { ok: true, detail: t('sent') };
+    } catch { /* stránka se ještě načítá */ }
+    return { ok: false, detail: String(err.message || err) };
+  }
   if (!filled.ok) return filled;
 
-  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const checkSent = async () => {
     try {
       return await view.executeJavaScript(

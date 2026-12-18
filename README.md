@@ -42,7 +42,7 @@ weby běží v plnohodnotném Chromiu a přihlášení zůstává uložené
 - Dvojklik na pilulku otevře panel přes celou obrazovku stejně jako
   GitHub/Azure v režimu „přes celou obrazovku“; odškrtnutí pilulky
   nebo další dvojklik vrátí původní panely. GitHub a Azure DevOps
-  jsou v liště oddělené čárou od AI. Nová konverzace a Nastavení
+  jsou v liště oddělené čárou od AI. Nová konverzace, Buy me a coffee (ko-fi.com/hrubymar) a Nastavení
   jsou jen ikony. Křížek vedle domečku v hlavičce panel zavře.
 - Každý panel si pamatuje poslední otevřenou stránku a při dalším
   spuštění na ni naváže (domeček vrací na úvodní stránku služby).

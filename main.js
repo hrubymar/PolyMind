@@ -98,6 +98,11 @@ app.whenReady().then(() => {
     },
   });
   ipcMain.handle('app:version', () => app.getVersion());
+  ipcMain.handle('app:open-external', (_e, url) => {
+    // Jen odkazy, které aplikace sama nabízí.
+    if (url === 'https://ko-fi.com/hrubymar') return shell.openExternal(url);
+    return undefined;
+  });
   ipcMain.handle('update:check', () => updater.check());
   ipcMain.handle('update:install', () => updater.downloadAndInstall());
   ipcMain.handle('update:restart', () => updater.restart());
