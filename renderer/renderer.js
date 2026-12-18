@@ -475,14 +475,30 @@ function buildInjectScript(text, serviceId) {
     // Muse: nejdřív otevřít nový postranní chat, ať zadání nejde
     // do hlavního vlákna.
     if (SERVICE === 'muse') {
+      const labelOf = (b) => ((b.getAttribute('aria-label') || '') + ' ' +
+        (b.title || '') + ' ' + (b.textContent || '')).toLowerCase();
+      const clickNewChat = () => {
+        const buttons = [...document.querySelectorAll('button, a, [role="button"], [role="menuitem"]')];
+        let btn = buttons.find((b) =>
+          /new (side )?chat|nový (postranní )?chat|postranní chat|side chat|new conversation|nová konverzace/.test(labelOf(b)));
+        if (!btn) {
+          // Ikona + v levém railu (vytvořit nový chat).
+          btn = buttons
+            .filter((b) => /new|create|add|plus|nový|vytvořit|přidat/.test(labelOf(b)))
+            .filter((b) => b.getBoundingClientRect().left < 90)
+            .sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top)[0];
+        }
+        if (btn) { btn.click(); return true; }
+        return false;
+      };
       for (let i = 0; i < 20; i++) {
-        const btn = [...document.querySelectorAll('button, a, [role="button"]')]
-          .find((b) => {
-            const label = ((b.getAttribute('aria-label') || '') + ' ' +
-              (b.title || '') + ' ' + (b.textContent || '')).toLowerCase();
-            return /new (side )?chat|nový (postranní )?chat|postranní chat|side chat|new conversation|nová konverzace/.test(label);
-          });
-        if (btn) { btn.click(); await sleep(1200); break; }
+        if (clickNewChat()) {
+          await sleep(1200);
+          // Po kliku se mohlo otevřít menu; v něm znovu hledat nový chat.
+          clickNewChat();
+          await sleep(800);
+          break;
+        }
         await sleep(300);
       }
     }
@@ -514,6 +530,21 @@ function buildInjectScript(text, serviceId) {
       return JSON.stringify({ ok: false, detail: ${JSON.stringify(t('insertFailed'))} });
     }
     input.focus();
+
+    const dialog = document.querySelector('[role="dialog"], [role="alertdialog"]');
+    if (dialog) {
+      const confirm = [...dialog.querySelectorAll('button, [role="button"]')]
+        .find((b) => /^(send|odeslat|confirm|potvrdit|continue|pokračovat)/i.test(
+          ((b.getAttribute('aria-label') || '') + ' ' + (b.textContent || '')).trim()));
+      if (confirm && !confirm.disabled) {
+        const r = confirm.getBoundingClientRect();
+        return JSON.stringify({
+          ok: true, filled: true, url: location.href,
+          button: { x: Math.round(r.left + r.width / 2),
+                    y: Math.round(r.top + r.height / 2) },
+        });
+      }
+    }
 
     const inputRect = input.getBoundingClientRect();
     const buttons = [...document.querySelectorAll('button, [role="button"]')]
@@ -554,7 +585,7 @@ function buildCheckSentScript(text, urlBefore) {
   return `(() => {
     const done = (v) => JSON.stringify(v);
     const TEXT = ${JSON.stringify(text)};
-    if (location.href !== ${JSON.stringify(urlBefore)}) return done(true);
+    // Změna URL sama o sobě odeslání nedokazuje (modaly, přesměrování).
     const inputs = [...document.querySelectorAll(
       'textarea, [contenteditable], div[role="textbox"], input[type="text"]')];
     return done(!inputs.some((el) => {
