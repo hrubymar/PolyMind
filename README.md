@@ -17,7 +17,7 @@ takže oba weby běží v plnohodnotném Chromiu a přihlášení zůstává ulo
 
 ## Spuštění ze zdrojáků
 
-Potřebuješ Node.js 20+.
+Potřebuješ Node.js 26+ (verze je zapsaná i v `.nvmrc`).
 
 ```bash
 npm install
