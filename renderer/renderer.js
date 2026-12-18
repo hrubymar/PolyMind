@@ -1,19 +1,19 @@
 const SERVICES = [
-  { id: 'grok', name: 'Grok', ai: true, home: 'https://grok.com', newChat: 'https://grok.com/' },
-  { id: 'muse', name: 'Muse', ai: true, home: 'https://muse.ai', newChat: 'https://muse.ai/' },
-  { id: 'cursor', name: 'Cursor', ai: true, home: 'https://cursor.com/agents', newChat: 'https://cursor.com/agents' },
-  { id: 'claude', name: 'Claude', ai: true, home: 'https://claude.ai/', newChat: 'https://claude.ai/new' },
-  { id: 'chatgpt', name: 'ChatGPT', ai: true, home: 'https://chatgpt.com/', newChat: 'https://chatgpt.com/' },
-  { id: 'kimi', name: 'Kimi K3', ai: true, home: 'https://www.kimi.ai/', newChat: 'https://www.kimi.ai/' },
-  { id: 'deepseek', name: 'DeepSeek', ai: true, home: 'https://chat.deepseek.com/', newChat: 'https://chat.deepseek.com/' },
-  { id: 'gemini', name: 'Gemini', ai: true, home: 'https://gemini.google.com/app', newChat: 'https://gemini.google.com/app' },
-  { id: 'copilot', name: 'Copilot', ai: true, home: 'https://copilot.microsoft.com/', newChat: 'https://copilot.microsoft.com/' },
-  { id: 'github', name: 'GitHub', ai: false, home: 'https://github.com/' },
+  { id: 'grok', name: 'Grok', ai: true, color: '#e7e9ea', home: 'https://grok.com', newChat: 'https://grok.com/' },
+  { id: 'muse', name: 'Muse', ai: true, color: '#8b7cff', home: 'https://muse.ai', newChat: 'https://muse.ai/' },
+  { id: 'cursor', name: 'Cursor', ai: true, color: '#f5f5f5', home: 'https://cursor.com/agents', newChat: 'https://cursor.com/agents' },
+  { id: 'claude', name: 'Claude', ai: true, color: '#e08a63', home: 'https://claude.ai/', newChat: 'https://claude.ai/new' },
+  { id: 'chatgpt', name: 'ChatGPT', ai: true, color: '#10a37f', home: 'https://chatgpt.com/', newChat: 'https://chatgpt.com/' },
+  { id: 'kimi', name: 'Kimi K3', ai: true, color: '#7c6cf0', home: 'https://www.kimi.ai/', newChat: 'https://www.kimi.ai/' },
+  { id: 'deepseek', name: 'DeepSeek', ai: true, color: '#4d6bfe', home: 'https://chat.deepseek.com/', newChat: 'https://chat.deepseek.com/' },
+  { id: 'gemini', name: 'Gemini', ai: true, color: '#4796e3', home: 'https://gemini.google.com/app', newChat: 'https://gemini.google.com/app' },
+  { id: 'copilot', name: 'Copilot', ai: true, color: '#38bdf8', home: 'https://copilot.microsoft.com/', newChat: 'https://copilot.microsoft.com/' },
+  { id: 'github', name: 'GitHub', ai: false, color: '#f0f6fc', home: 'https://github.com/' },
   // Přímo přihlašovací vstup Azure DevOps: nepřihlášeného pošle na
   // Microsoft login a po přihlášení vrátí na https://dev.azure.com/
   // (samotné dev.azure.com nepřihlášeného přesměruje na marketingovou
   // stránku azure.microsoft.com, kde Přihlásit se otevíralo prohlížeč).
-  { id: 'azure', name: 'Azure DevOps', ai: false,
+  { id: 'azure', name: 'Azure DevOps', ai: false, color: '#2ea6ff',
     home: 'https://app.vssps.visualstudio.com/_signin?realm=dev.azure.com&reply_to=https%3A%2F%2Fdev.azure.com%2F' },
 ];
 
@@ -59,6 +59,7 @@ function saveSettings() {
 }
 
 const panesEl = document.getElementById('panes');
+const usageState = {}; // id -> { percent, detail }
 const views = {};
 const panes = {};
 const showBoxes = {};
@@ -72,7 +73,9 @@ for (const svc of SERVICES) {
   pane.id = `pane-${svc.id}`;
   pane.innerHTML = `
     <div class="pane-head">
+      <span class="dot" style="--svc:${svc.color}"></span>
       <strong>${svc.name}</strong>
+      ${svc.ai ? `<span class="usage" data-usage-for="${svc.id}" title="Využití limitu — kliknutím obnovíš"><i class="usage-fill"></i><b>–%</b></span>` : ''}
       <span class="spacer"></span>
       <button data-act="back" title="Zpět">←</button>
       <button data-act="forward" title="Vpřed">→</button>
@@ -113,7 +116,10 @@ function applyVisible() {
   for (const svc of SERVICES) {
     panes[svc.id].style.order = orderOf(svc);
     panes[svc.id].classList.toggle('hidden', !isShown(svc));
-    if (showBoxes[svc.id]) showBoxes[svc.id].checked = isShown(svc);
+    if (showBoxes[svc.id]) {
+      showBoxes[svc.id].checked = isShown(svc);
+      showBoxes[svc.id].closest('.toggle')?.classList.toggle('active', isShown(svc));
+    }
   }
   panesEl.className = `layout-${settings.layout}`;
   if (settings.layout === 'grid') {
@@ -142,14 +148,37 @@ function onShowToggle(svc, checked) {
 
 // --- Zaškrtávátka ---------------------------------------------------------
 
-function makeToggle(container, svc, state, onChange) {
+function makeToggle(container, svc, state, onChange, withUsage = false) {
   const label = document.createElement('label');
   label.className = 'toggle' + (svc.ai ? '' : ' non-ai');
+  label.style.setProperty('--svc', svc.color);
   const box = document.createElement('input');
   box.type = 'checkbox';
   box.checked = !!state[svc.id];
-  box.addEventListener('change', () => onChange(box.checked));
-  label.append(box, document.createTextNode(svc.name));
+  label.classList.toggle('active', box.checked);
+  box.addEventListener('change', () => {
+    label.classList.toggle('active', box.checked);
+    onChange(box.checked);
+  });
+  const dot = document.createElement('span');
+  dot.className = 'dot';
+  const name = document.createElement('span');
+  name.className = 'toggle-name';
+  name.textContent = svc.name;
+  label.append(box, dot, name);
+  if (withUsage && svc.ai) {
+    const badge = document.createElement('span');
+    badge.className = 'usage';
+    badge.dataset.usageFor = svc.id;
+    badge.title = 'Využití limitu — kliknutím obnovíš';
+    badge.innerHTML = '<i class="usage-fill"></i><b>–%</b>';
+    badge.addEventListener('click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      refreshUsage(svc);
+    });
+    label.appendChild(badge);
+  }
   container.appendChild(label);
   return box;
 }
@@ -169,7 +198,7 @@ function renderToggles() {
     .filter((svc) => svc && isEnabled(svc));
   for (const svc of [...orderedAi, ...SERVICES.filter((s) => !s.ai)]) {
     showBoxes[svc.id] = makeToggle(showToggles, svc, visible,
-      (checked) => onShowToggle(svc, checked));
+      (checked) => onShowToggle(svc, checked), true);
   }
   for (const svc of orderedAi) {
     sendBoxes[svc.id] = makeToggle(sendToggles, svc, sendTo, (checked) => {
@@ -177,6 +206,7 @@ function renderToggles() {
       localStorage.setItem('sendTo', JSON.stringify(sendTo));
     });
   }
+  for (const svc of SERVICES) paintUsage(svc.id);
 }
 renderToggles();
 
@@ -430,6 +460,7 @@ async function sendPrompt() {
     }
   }));
   statusEl.textContent = results.join(' · ');
+  setTimeout(() => targets.forEach(refreshUsage), 3000);
   sendBtn.disabled = false;
   if (results.every((r) => r.includes('✓'))) promptEl.value = '';
 }
@@ -461,6 +492,184 @@ window.addEventListener('keydown', (event) => {
 
 // Zkratky zachycené v hlavním procesu, když je fokus uvnitř webview.
 window.desktop?.onToggleService(toggleService);
+
+// --- Využití limitů (procenta) --------------------------------------------
+//
+// Kde to služba dovolí, přečteme využití limitu přímo v jejím panelu
+// (stejný endpoint, jaký používá její vlastní webové UI, s přihlášením
+// uživatele — data nikam neodcházejí). Kde endpoint neznáme, zkusíme
+// najít procenta v textu stránky (třeba v nastavení služby).
+// Když se nic nenajde, badge zůstane „–%“.
+
+function paintUsage(id) {
+  const usage = usageState[id];
+  document.querySelectorAll(`[data-usage-for="${id}"]`).forEach((el) => {
+    const label = el.querySelector('b');
+    if (!usage || !Number.isFinite(usage.percent)) {
+      label.textContent = '–%';
+      el.className = 'usage unknown';
+      el.style.setProperty('--usage', '0%');
+      return;
+    }
+    const percent = Math.max(0, Math.min(100, usage.percent));
+    label.textContent = `${Math.round(percent)} %`;
+    el.className = 'usage' + (percent >= 85 ? ' high' : percent >= 60 ? ' mid' : ' low');
+    el.style.setProperty('--usage', `${percent}%`);
+    el.title = usage.detail || 'Využití limitu — kliknutím obnovíš';
+  });
+}
+
+function setUsage(id, percent, detail) {
+  usageState[id] = { percent, detail };
+  paintUsage(id);
+}
+
+// Skript spuštěný uvnitř stránky služby; vrací { percent, detail } nebo null.
+function buildUsageScript(svc) {
+  const providers = {
+    claude: `
+      if (location.hostname.endsWith('claude.ai')) {
+        const orgs = await (await fetch('/api/organizations', { credentials: 'include' })).json();
+        const org = Array.isArray(orgs) ? orgs[0] : null;
+        if (org && org.uuid) {
+          const u = await (await fetch('/api/organizations/' + org.uuid + '/usage',
+            { credentials: 'include' })).json();
+          const pct = (w) => {
+            const v = w && w.utilization;
+            return Number.isFinite(v) ? (v < 1 ? v * 100 : v) : null;
+          };
+          const five = pct(u.five_hour), week = pct(u.seven_day);
+          if (five !== null || week !== null) {
+            const parts = [];
+            if (five !== null) parts.push('5h okno ' + Math.round(five) + ' %');
+            if (week !== null) parts.push('týden ' + Math.round(week) + ' %');
+            return { percent: five !== null ? five : week, detail: 'Claude: ' + parts.join(' · ') };
+          }
+        }
+      }`,
+    chatgpt: `
+      if (location.hostname.endsWith('chatgpt.com')) {
+        const session = await (await fetch('/api/auth/session', { credentials: 'include' })).json();
+        if (session && session.accessToken) {
+          for (const path of ['/backend-api/wham/usage', '/backend-api/codex/usage']) {
+            const res = await fetch(path, {
+              credentials: 'include',
+              headers: { Authorization: 'Bearer ' + session.accessToken },
+            });
+            if (!res.ok) continue;
+            const u = await res.json();
+            const primary = u.rate_limit && u.rate_limit.primary_window;
+            const secondary = u.rate_limit && u.rate_limit.secondary_window;
+            const p = primary && primary.used_percent;
+            const s2 = secondary && secondary.used_percent;
+            if (Number.isFinite(p) || Number.isFinite(s2)) {
+              const parts = [];
+              if (Number.isFinite(p)) parts.push('5h okno ' + Math.round(p) + ' %');
+              if (Number.isFinite(s2)) parts.push('týden ' + Math.round(s2) + ' %');
+              return { percent: Number.isFinite(p) ? p : s2,
+                detail: 'ChatGPT/Codex: ' + parts.join(' · ') };
+            }
+          }
+        }
+      }`,
+    cursor: `
+      if (location.hostname.endsWith('cursor.com')) {
+        const res = await fetch('/api/usage-summary', { credentials: 'include' });
+        if (res.ok) {
+          const u = await res.json();
+          const plan = u.individualUsage && u.individualUsage.plan;
+          const overall = u.individualUsage && u.individualUsage.overall;
+          if (plan && Number.isFinite(plan.totalPercentUsed)) {
+            const parts = ['celkem ' + Math.round(plan.totalPercentUsed) + ' %'];
+            if (Number.isFinite(plan.autoPercentUsed)) parts.push('Cursor modely ' + Math.round(plan.autoPercentUsed) + ' %');
+            if (Number.isFinite(plan.apiPercentUsed)) parts.push('ostatní modely ' + Math.round(plan.apiPercentUsed) + ' %');
+            return { percent: plan.totalPercentUsed, detail: 'Cursor: ' + parts.join(' · ') };
+          }
+          if (overall && overall.limit > 0) {
+            return { percent: (overall.used / overall.limit) * 100, detail: 'Cursor: využití plánu' };
+          }
+        }
+      }`,
+    grok: `
+      if (location.hostname.endsWith('grok.com')) {
+        for (const body of [{ requestKind: 'DEFAULT', modelName: 'grok-4' }, { modelName: 'grok-4' }]) {
+          const res = await fetch('/rest/rate-limits', {
+            method: 'POST',
+            credentials: 'include',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body),
+          });
+          if (!res.ok) continue;
+          const u = await res.json();
+          if (u.totalQueries > 0 && Number.isFinite(u.remainingQueries)) {
+            const hours = u.windowSizeSeconds ? Math.round(u.windowSizeSeconds / 3600) : null;
+            return {
+              percent: ((u.totalQueries - u.remainingQueries) / u.totalQueries) * 100,
+              detail: 'Grok: zbývá ' + u.remainingQueries + '/' + u.totalQueries +
+                ' dotazů' + (hours ? ' v ' + hours + 'h okně' : ''),
+            };
+          }
+        }
+      }`,
+  };
+  return `(async () => {
+    try {
+      ${providers[svc.id] || ''}
+    } catch (e) { /* zkusíme ještě text stránky */ }
+    try {
+      const text = (document.body && document.body.innerText || '').slice(0, 60000);
+      const patterns = [
+        /(\\d{1,3}(?:[.,]\\d+)?)\\s*%\\s*(?:used|využito|of your limit|z limitu|of limit)/i,
+        /(?:usage|využití|limit|quota|kvóta)[^\\n%]{0,48}?(\\d{1,3}(?:[.,]\\d+)?)\\s*%/i,
+      ];
+      for (const re of patterns) {
+        const m = text.match(re);
+        if (m) {
+          const percent = parseFloat(m[1].replace(',', '.'));
+          if (percent >= 0 && percent <= 100) {
+            return { percent, detail: 'Využití limitu podle stránky služby' };
+          }
+        }
+      }
+    } catch (e) { /* nic */ }
+    return null;
+  })()`;
+}
+
+const usageRefreshing = new Set();
+async function refreshUsage(svc) {
+  if (!svc.ai || !isEnabled(svc) || usageRefreshing.has(svc.id)) return;
+  const view = views[svc.id];
+  if (!view || typeof view.executeJavaScript !== 'function') return;
+  usageRefreshing.add(svc.id);
+  try {
+    const result = await Promise.race([
+      view.executeJavaScript(buildUsageScript(svc)),
+      new Promise((resolve) => setTimeout(() => resolve(null), 15000)),
+    ]);
+    if (result && Number.isFinite(result.percent)) {
+      setUsage(svc.id, result.percent, result.detail);
+    }
+  } catch {
+    // Panel ještě není načtený nebo služba endpoint změnila; badge necháme být.
+  } finally {
+    usageRefreshing.delete(svc.id);
+  }
+}
+
+function refreshAllUsage() {
+  for (const svc of SERVICES) refreshUsage(svc);
+}
+
+// Po načtení panelu a pak každých 5 minut.
+for (const svc of SERVICES) {
+  if (!svc.ai) continue;
+  views[svc.id].addEventListener('did-finish-load', () => {
+    setTimeout(() => refreshUsage(svc), 2500);
+  });
+}
+setInterval(refreshAllUsage, 5 * 60 * 1000);
+
 
 // --- Aktualizace ----------------------------------------------------------
 
@@ -524,7 +733,7 @@ updateDismiss.addEventListener('click', () => {
 });
 
 // Pro testy.
-window.MyAIClient = { SERVICES, buildInjectScript };
+window.MyAIClient = { SERVICES, buildInjectScript, buildUsageScript, setUsage, refreshUsage };
 
 applyVisible();
 applyComposer();

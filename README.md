@@ -32,6 +32,14 @@ weby běží v plnohodnotném Chromiu a přihlášení zůstává uložené
   danou platformu (Windows `.exe`, Linux `.deb` přes `pkexec`,
   AppImage přepíše sama sebe). Ruční kontrola i číslo verze jsou
   v Nastavení → Aktualizace.
+- U AI, které to dovolí, ukazuje pilulka nahoře i hlavička panelu
+  procenta využití limitu (Claude 5h/týden, ChatGPT/Codex 5h/týden,
+  Cursor plán, Grok dotazy v okně; u ostatních se procenta hledají
+  v textu stránky, jinak zůstane „–%“). Obnovuje se po načtení,
+  každých 5 minut, po odeslání zadání a kliknutím na procenta.
+  Čte se stejný endpoint, jaký používá webové UI služby, s tvým
+  přihlášením v panelu — data nikam neodcházejí, ale endpointy nejsou
+  oficiální a můžou se změnit.
 - V každém panelu zpět / vpřed / obnovit / domů, F5 nebo Ctrl+R obnoví panel
 - Přihlášení se pamatuje i po restartu aplikace
 - Odkazy ven se otevírají v systémovém prohlížeči,
@@ -72,7 +80,8 @@ workflow spustit tamtéž přes Run workflow.
 
 ## Poznámky
 
-- Je to jen obal nad oficiálními weby, žádná neoficiální API.
+- Je to obal nad oficiálními weby. Jediná výjimka jsou procenta
+  využití limitů popsaná výše (neoficiální endpointy webového UI).
   Odeslání zadání vyplní vstupní pole na webu dané AI a klikne na
   odeslání; když web změní vzhled, může být potřeba upravit hledání pole.
 - Cursor na webu jsou cloud agenti (cursor.com/agents) — zadání tam

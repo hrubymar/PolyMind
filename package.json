@@ -44,7 +44,7 @@
     "predist:win": "node scripts/generate-icon.js",
     "start": "electron ."
   },
-  "version": "0.5.0",
+  "version": "0.6.0",
   "homepage": "https://github.com/hrubymar/MyAIClient",
   "engines": {
     "node": ">=26"
