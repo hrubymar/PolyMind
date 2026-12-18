@@ -414,6 +414,67 @@ window.addEventListener('keydown', (event) => {
 // Zkratky zachycené v hlavním procesu, když je fokus uvnitř webview.
 window.desktop?.onToggleService(toggleService);
 
+// --- Aktualizace ----------------------------------------------------------
+
+const updateBanner = document.getElementById('update-banner');
+const updateText = document.getElementById('update-text');
+const updateAction = document.getElementById('update-action');
+const updateDismiss = document.getElementById('update-dismiss');
+const updateCheckBtn = document.getElementById('update-check');
+const updateStatusEl = document.getElementById('update-status');
+let updateState = null;
+let updateDismissedFor = null;
+
+window.desktop?.getVersion().then((v) => {
+  document.getElementById('app-version').textContent = v;
+}).catch(() => {});
+
+function renderUpdate(status) {
+  updateState = status;
+  updateStatusEl.textContent = status.message || '';
+  const actionable = ['available', 'available-manual', 'downloading',
+    'installing', 'ready-restart'].includes(status.phase);
+  const dismissed = status.phase === 'available' &&
+    updateDismissedFor === status.latest;
+  updateBanner.hidden = !actionable || dismissed;
+  updateText.textContent = status.message || '';
+  updateAction.hidden = status.phase === 'downloading' ||
+    status.phase === 'installing';
+  updateAction.disabled = false;
+  updateAction.textContent =
+    status.phase === 'ready-restart' ? 'Restartovat teď' :
+    status.phase === 'available-manual' ? 'Otevřít stránku verzí' :
+    'Stáhnout a nainstalovat';
+  updateCheckBtn.disabled = status.phase === 'checking' ||
+    status.phase === 'downloading' || status.phase === 'installing';
+}
+
+window.desktop?.onUpdateStatus(renderUpdate);
+
+updateCheckBtn.addEventListener('click', async () => {
+  updateDismissedFor = null;
+  const status = await window.desktop?.checkForUpdates();
+  if (status) renderUpdate(status);
+});
+
+updateAction.addEventListener('click', async () => {
+  if (!updateState) return;
+  if (updateState.phase === 'ready-restart') {
+    window.desktop?.restartForUpdate();
+  } else if (updateState.phase === 'available-manual') {
+    window.desktop?.openReleases(updateState.releaseUrl);
+  } else {
+    updateAction.disabled = true;
+    const status = await window.desktop?.installUpdate();
+    if (status) renderUpdate(status);
+  }
+});
+
+updateDismiss.addEventListener('click', () => {
+  updateDismissedFor = updateState?.latest || null;
+  updateBanner.hidden = true;
+});
+
 // Pro testy.
 window.MyAIClient = { SERVICES, buildInjectScript };
 

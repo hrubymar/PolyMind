@@ -1,5 +1,6 @@
-const { app, BrowserWindow, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, shell } = require('electron');
 const path = require('node:path');
+const { createUpdater } = require('./updater');
 
 // Hosty, které smí otevřít okno uvnitř aplikace (chat + přihlašování).
 // Všechno ostatní se otevírá v systémovém prohlížeči.
@@ -18,9 +19,10 @@ const INTERNAL_HOSTS = [
   'github.com',
   'dev.azure.com',
   'visualstudio.com',
-  'login.microsoftonline.com',
+  'microsoft.com',
+  'microsoftonline.com',
   'login.live.com',
-  'account.microsoft.com',
+  'live.com',
 ];
 
 function isInternal(url) {
@@ -59,6 +61,31 @@ function createWindow() {
 
 app.whenReady().then(() => {
   const win = createWindow();
+
+  // Autoupdate: po startu a pak každé 4 hodiny zkontroluj GitHub Releases,
+  // jestli není novější verze. Instalace až po kliknutí uživatele.
+  const updater = createUpdater({
+    app,
+    shell,
+    onStatus: (status) => {
+      if (!win.isDestroyed()) win.webContents.send('update:status', status);
+    },
+  });
+  ipcMain.handle('app:version', () => app.getVersion());
+  ipcMain.handle('update:check', () => updater.check());
+  ipcMain.handle('update:install', () => updater.downloadAndInstall());
+  ipcMain.handle('update:restart', () => updater.restart());
+  ipcMain.handle('update:open-releases', (_e, url) => {
+    if (typeof url === 'string' &&
+        url.startsWith('https://github.com/hrubymar/MyAIClient/releases')) {
+      return shell.openExternal(url);
+    }
+    return shell.openExternal('https://github.com/hrubymar/MyAIClient/releases');
+  });
+  if (app.isPackaged) {
+    setTimeout(() => updater.check(), 5000);
+    setInterval(() => updater.check(), 4 * 60 * 60 * 1000);
+  }
 
   app.on('web-contents-created', (_event, contents) => {
     if (contents.getType() !== 'webview') return;

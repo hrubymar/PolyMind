@@ -16,6 +16,12 @@
     <button id="settings-toggle" aria-pressed="false" title="Nastavení">⚙ Nastavení</button>
   </header>
 
+  <section id="update-banner" hidden>
+    <span id="update-text" role="status"></span>
+    <button id="update-action">Stáhnout a nainstalovat</button>
+    <button id="update-dismiss" title="Skrýt do příští kontroly">✕</button>
+  </section>
+
   <section id="settings" hidden>
     <div class="settings-group">
       <h3>Pořadí AI klientů</h3>
@@ -31,6 +37,14 @@
       <label class="radio"><input type="radio" name="layout" value="columns"> Sloupce</label>
       <label class="radio"><input type="radio" name="layout" value="rows"> Řádky</label>
       <label class="radio"><input type="radio" name="layout" value="grid"> Čtverce (mřížka)</label>
+    </div>
+    <div class="settings-group">
+      <h3>Aktualizace</h3>
+      <div class="update-row">Verze <span id="app-version">…</span></div>
+      <div class="update-row">
+        <button id="update-check">Zkontrolovat aktualizace</button>
+      </div>
+      <div class="update-row" id="update-status">Aplikace sama kontroluje nové verze na GitHubu.</div>
     </div>
   </section>
 

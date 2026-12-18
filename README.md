@@ -18,6 +18,13 @@ weby běží v plnohodnotném Chromiu a přihlášení zůstává uložené
   GitHubu a Azure DevOps — panel jako část obrazovky, nebo přepínač
   přes celou obrazovku — a rozdělení obrazovky na sloupce, řádky
   nebo čtverce (mřížku)
+- Azure DevOps panel míří na https://dev.azure.com/
+- Autoupdate: aplikace po startu a každé 4 hodiny zkontroluje
+  GitHub Releases tohoto repozitáře. Když je novější verze, ukáže
+  proužek nahoře a po kliknutí stáhne a nainstaluje instalátor pro
+  danou platformu (Windows `.exe`, Linux `.deb` přes `pkexec`,
+  AppImage přepíše sama sebe). Ruční kontrola i číslo verze jsou
+  v Nastavení → Aktualizace.
 - V každém panelu zpět / vpřed / obnovit / domů, F5 nebo Ctrl+R obnoví panel
 - Přihlášení se pamatuje i po restartu aplikace
 - Odkazy ven se otevírají v systémovém prohlížeči,
@@ -49,9 +56,12 @@ takže v repozitáři žádný binární soubor není. Výsledek najdeš ve slo�
 sestavovat na Windows (na Linuxu by electron-builder potřeboval Wine),
 Linux balíčky zase na Linuxu. Jednodušší je GitHub Actions workflow
 (`.github/workflows/build.yml`): při každém pushi do `main` sestaví
-Windows instalátor i Linux balíčky a nabídne je ke stažení jako
-artifacts u daného běhu v záložce Actions. Ručně ho jde spustit
-tamtéž přes Run workflow.
+Windows instalátor i Linux balíčky, nabídne je ke stažení jako
+artifacts u daného běhu v záložce Actions a navíc z nich vytvoří
+GitHub Release `v<verze>` (pokud ještě neexistuje) — z něj si pak
+aplikace stahuje autoupdate. Aby autoupdate novou verzi poznal,
+musí se při vydání zvýšit `version` v `package.json`. Ručně jde
+workflow spustit tamtéž přes Run workflow.
 
 ## Poznámky
 

@@ -56,6 +56,23 @@ button:hover { background: #2a3040; }
 button[aria-pressed="true"] { background: #3d5afe; border-color: #3d5afe; color: #fff; }
 button:disabled { opacity: .55; cursor: default; }
 
+#update-banner {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 12px;
+  background: #1d2a4d;
+  border-bottom: 1px solid #2f4be0;
+  font-size: 13.5px;
+}
+#update-banner[hidden] { display: none; }
+#update-text { flex: 1; }
+#update-action { background: #3d5afe; border-color: #3d5afe; color: #fff; font-weight: 600; }
+#update-action:hover:not(:disabled) { background: #2f4be0; }
+#update-dismiss { padding: 4px 9px; }
+.update-row { padding: 3px 0; font-size: 13.5px; color: #aab2c4; }
+#app-version { color: #e8eaf0; font-weight: 600; }
+
 #settings {
   display: flex;
   flex-wrap: wrap;
