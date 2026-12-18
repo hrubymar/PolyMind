@@ -552,14 +552,15 @@ function buildInjectScript(text, serviceId) {
 // Ověří, jestli zadání z pole zmizelo (odeslalo se) nebo se změnila URL.
 function buildCheckSentScript(text, urlBefore) {
   return `(() => {
+    const done = (v) => JSON.stringify(v);
     const TEXT = ${JSON.stringify(text)};
-    if (location.href !== ${JSON.stringify(urlBefore)}) return true;
+    if (location.href !== ${JSON.stringify(urlBefore)}) return done(true);
     const inputs = [...document.querySelectorAll(
       'textarea, [contenteditable], div[role="textbox"], input[type="text"]')];
-    return !inputs.some((el) => {
+    return done(!inputs.some((el) => {
       const value = el.value !== undefined ? el.value : el.textContent || '';
       return value.includes(TEXT.slice(0, 20));
-    });
+    }));
   })()`;
 }
 
@@ -585,6 +586,31 @@ async function newChatUrl(svc, text) {
   return svc.newChat;
 }
 
+// Záložní odeslání uvnitř stránky: klik na odesílací tlačítko podle
+// popisku, jinak syntetický Enter.
+function buildSendScript() {
+  return `(() => {
+    const buttons = [...document.querySelectorAll('button, [role="button"]')]
+      .filter((b) => !b.disabled && b.getAttribute('aria-disabled') !== 'true');
+    const btn = buttons.find((b) => {
+      const label = ((b.getAttribute('aria-label') || '') + ' ' + (b.title || '') +
+        ' ' + (b.textContent || '')).toLowerCase();
+      return /send|odeslat|submit|spustit|start|run/.test(label);
+    });
+    if (btn) { btn.click(); return JSON.stringify('click'); }
+    const input = document.activeElement;
+    if (input) {
+      for (const type of ['keydown', 'keypress', 'keyup']) {
+        input.dispatchEvent(new KeyboardEvent(type, {
+          key: 'Enter', code: 'Enter', keyCode: 13, which: 13,
+          bubbles: true, cancelable: true,
+        }));
+      }
+    }
+    return JSON.stringify('enter');
+  })()`;
+}
+
 async function sendToService(svc, text) {
   const view = views[svc.id];
   const loaded = waitForLoad(view);
@@ -593,12 +619,21 @@ async function sendToService(svc, text) {
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   let filled;
   try {
-    const raw = await Promise.race([
-      view.executeJavaScript(buildInjectScript(text, svc.id)),
-      new Promise((resolve) => setTimeout(
-        () => resolve(JSON.stringify({ ok: false, detail: t('timeout') })), 30000)),
-    ]);
-    filled = typeof raw === 'string' ? JSON.parse(raw) : raw;
+    const runFill = async () => {
+      const raw = await Promise.race([
+        view.executeJavaScript(buildInjectScript(text, svc.id)),
+        new Promise((resolve) => setTimeout(
+          () => resolve(JSON.stringify({ ok: false, detail: t('timeout') })), 30000)),
+      ]);
+      return typeof raw === 'string' ? JSON.parse(raw) : raw;
+    };
+    try {
+      filled = await runFill();
+    } catch {
+      // Stránka mezitím navigovala; po ustálení zkus vyplnění znovu.
+      await sleep(1500);
+      filled = await runFill();
+    }
   } catch (err) {
     // Stránka během injekce navigovala (auto-submit, nový chat) a
     // výsledek nešel přenést; ověř, jestli se zadání odeslalo.
@@ -606,16 +641,17 @@ async function sendToService(svc, text) {
     try {
       const sent = await view.executeJavaScript(
         buildCheckSentScript(text, newChatUrl(svc, text)));
-      if (sent) return { ok: true, detail: t('sent') };
+      if (sent === true || sent === 'true') return { ok: true, detail: t('sent') };
     } catch { /* stránka se ještě načítá */ }
-    return { ok: false, detail: String(err.message || err) };
+    return { ok: false, detail: `fill: ${err.message || err}` };
   }
   if (!filled.ok) return filled;
 
   const checkSent = async () => {
     try {
-      return await view.executeJavaScript(
+      const sent = await view.executeJavaScript(
         buildCheckSentScript(text, filled.url));
+      return sent === true || sent === 'true';
     } catch { return false; }
   };
   // Grok/Claude můžou ?q= odeslat samy.
@@ -624,32 +660,44 @@ async function sendToService(svc, text) {
 
   const attempts = [];
   if (filled.button) {
-    attempts.push(() => {
+    attempts.push(['click', () => {
       view.focus();
       view.sendInputEvent({ type: 'mouseDown', x: filled.button.x,
         y: filled.button.y, button: 'left', clickCount: 1 });
       view.sendInputEvent({ type: 'mouseUp', x: filled.button.x,
         y: filled.button.y, button: 'left', clickCount: 1 });
-    });
+    }]);
   }
-  attempts.push(() => {
+  attempts.push(['enter', () => {
     view.focus();
     view.sendInputEvent({ type: 'keyDown', keyCode: 'Enter' });
     view.sendInputEvent({ type: 'keyUp', keyCode: 'Enter' });
-  });
-  attempts.push(() => {
+  }]);
+  attempts.push(['script', async () => {
+    await view.executeJavaScript(buildSendScript());
+  }]);
+  attempts.push(['ctrl-enter', () => {
     view.focus();
     view.sendInputEvent({ type: 'keyDown', keyCode: 'Enter',
       modifiers: ['control'] });
     view.sendInputEvent({ type: 'keyUp', keyCode: 'Enter',
       modifiers: ['control'] });
-  });
-  for (const attempt of attempts) {
-    attempt();
+  }]);
+  let lastError = null;
+  for (const [name, attempt] of attempts) {
+    try {
+      await attempt();
+    } catch (err) {
+      lastError = `${name}: ${err.message || err}`;
+      continue;
+    }
     await sleep(900);
     if (await checkSent()) return { ok: true, detail: t('sent') };
   }
-  return { ok: false, detail: t('filledNotSent') };
+  return {
+    ok: false,
+    detail: t('filledNotSent') + (lastError ? ` (${lastError})` : ''),
+  };
 }
 
 async function sendPrompt() {
