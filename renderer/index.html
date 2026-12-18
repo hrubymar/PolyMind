@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="cs">
+<head>
+  <meta charset="UTF-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self'; script-src 'self'">
+  <title>MyAIClient – Grok + Muse</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header id="toolbar">
+    <div class="modes" role="group" aria-label="Zobrazení">
+      <button data-mode="grok" title="Jen Grok (Ctrl+1)">Grok</button>
+      <button data-mode="both" title="Oba vedle sebe (Ctrl+2)">Oba</button>
+      <button data-mode="muse" title="Jen Muse (Ctrl+3)">Muse</button>
+    </div>
+    <span class="hint">Ctrl+1 / 2 / 3 přepíná zobrazení, předěl jde táhnout myší</span>
+  </header>
+
+  <main id="panes">
+    <section class="pane" id="pane-grok">
+      <div class="pane-head">
+        <strong>Grok</strong>
+        <span class="spacer"></span>
+        <button data-act="back" data-pane="grok" title="Zpět">←</button>
+        <button data-act="forward" data-pane="grok" title="Vpřed">→</button>
+        <button data-act="reload" data-pane="grok" title="Obnovit">⟳</button>
+        <button data-act="home" data-pane="grok" title="Domů">⌂</button>
+      </div>
+      <webview id="view-grok" src="https://grok.com" partition="persist:grok" allowpopups></webview>
+    </section>
+
+    <div id="splitter" title="Táhnutím změníš poměr"></div>
+
+    <section class="pane" id="pane-muse">
+      <div class="pane-head">
+        <strong>Muse</strong>
+        <span class="spacer"></span>
+        <button data-act="back" data-pane="muse" title="Zpět">←</button>
+        <button data-act="forward" data-pane="muse" title="Vpřed">→</button>
+        <button data-act="reload" data-pane="muse" title="Obnovit">⟳</button>
+        <button data-act="home" data-pane="muse" title="Domů">⌂</button>
+      </div>
+      <webview id="view-muse" src="https://muse.ai" partition="persist:muse" allowpopups></webview>
+    </section>
+  </main>
+
+  <script src="renderer.js"></script>
+</body>
+</html>

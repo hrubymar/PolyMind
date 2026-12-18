@@ -1,0 +1,70 @@
+* { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  height: 100%;
+  font-family: system-ui, "Segoe UI", Roboto, sans-serif;
+  background: #111318;
+  color: #e8eaf0;
+  overflow: hidden;
+}
+
+body { display: flex; flex-direction: column; }
+
+#toolbar {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 8px 12px;
+  background: #171a21;
+  border-bottom: 1px solid #262b36;
+  user-select: none;
+}
+
+.modes { display: flex; gap: 4px; }
+
+button {
+  background: #222733;
+  color: #e8eaf0;
+  border: 1px solid #323949;
+  border-radius: 8px;
+  padding: 6px 14px;
+  font-size: 14px;
+  cursor: pointer;
+}
+
+button:hover { background: #2a3040; }
+button.active { background: #3d5afe; border-color: #3d5afe; color: #fff; }
+
+.hint { color: #8b93a5; font-size: 12.5px; }
+
+#panes { flex: 1; display: flex; min-height: 0; }
+
+.pane { display: flex; flex-direction: column; min-width: 0; }
+#pane-grok { flex: 0 0 50%; }
+#pane-muse { flex: 1 1 auto; }
+.pane.hidden { display: none; }
+
+.pane-head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 10px;
+  background: #14171e;
+  border-bottom: 1px solid #232833;
+  user-select: none;
+}
+
+.pane-head strong { font-size: 13.5px; letter-spacing: .02em; }
+.pane-head .spacer { flex: 1; }
+.pane-head button { padding: 3px 10px; font-size: 13px; border-radius: 6px; }
+
+webview { flex: 1; width: 100%; border: 0; background: #fff; }
+
+#splitter {
+  flex: 0 0 6px;
+  background: #262b36;
+  cursor: col-resize;
+}
+#splitter:hover, #splitter.dragging { background: #3d5afe; }
+#splitter.hidden { display: none; }
