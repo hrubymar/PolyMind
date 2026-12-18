@@ -13,7 +13,26 @@
     <span class="spacer"></span>
     <span class="hint">Ctrl+1 až 5 přepíná panely</span>
     <button id="composer-toggle" aria-pressed="false" title="Zobrazit pole pro novou konverzaci">✎ Nová konverzace</button>
+    <button id="settings-toggle" aria-pressed="false" title="Nastavení">⚙ Nastavení</button>
   </header>
+
+  <section id="settings" hidden>
+    <div class="settings-group">
+      <h3>Pořadí AI klientů</h3>
+      <div id="order-list"></div>
+    </div>
+    <div class="settings-group">
+      <h3>GitHub a Azure DevOps</h3>
+      <label class="radio"><input type="radio" name="dev-behavior" value="panel"> Část obrazovky (panel jako teď)</label>
+      <label class="radio"><input type="radio" name="dev-behavior" value="full"> Přes celou obrazovku (přepínač)</label>
+    </div>
+    <div class="settings-group">
+      <h3>Rozdělení obrazovky</h3>
+      <label class="radio"><input type="radio" name="layout" value="columns"> Sloupce</label>
+      <label class="radio"><input type="radio" name="layout" value="rows"> Řádky</label>
+      <label class="radio"><input type="radio" name="layout" value="grid"> Čtverce (mřížka)</label>
+    </div>
+  </section>
 
   <main id="panes"></main>
 

@@ -14,6 +14,10 @@ weby běží v plnohodnotném Chromiu a přihlášení zůstává uložené
   do kterých AI se má zadání odeslat, a tlačítko Odeslat (nebo Ctrl+Enter)
   ho pošle do všech vybraných AI jako novou konverzaci a rovnou odešle
   k vyřešení. Stav odeslání se vypíše pod polem.
+- Nastavení (⚙): pořadí AI klientů (šipky nahoru/dolů), chování
+  GitHubu a Azure DevOps — panel jako část obrazovky, nebo přepínač
+  přes celou obrazovku — a rozdělení obrazovky na sloupce, řádky
+  nebo čtverce (mřížku)
 - V každém panelu zpět / vpřed / obnovit / domů, F5 nebo Ctrl+R obnoví panel
 - Přihlášení se pamatuje i po restartu aplikace
 - Odkazy ven se otevírají v systémovém prohlížeči,

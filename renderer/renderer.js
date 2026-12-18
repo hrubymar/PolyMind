@@ -21,6 +21,24 @@ const visible = loadState('visible', DEFAULT_VISIBLE);
 const sendTo = loadState('sendTo', DEFAULT_SEND);
 let composerOpen = localStorage.getItem('composerOpen') === '1';
 
+const AI_IDS = SERVICES.filter((s) => s.ai).map((s) => s.id);
+const settings = loadState('settings', {
+  order: [...AI_IDS],
+  devBehavior: 'panel', // 'panel' = část obrazovky, 'full' = přes celou obrazovku
+  layout: 'columns', // 'columns' | 'rows' | 'grid'
+});
+if (!Array.isArray(settings.order) ||
+    settings.order.length !== AI_IDS.length ||
+    !AI_IDS.every((id) => settings.order.includes(id))) {
+  settings.order = [...AI_IDS];
+}
+// GitHub/Azure zobrazené přes celou obrazovku (jen v režimu 'full').
+let fullService = null;
+
+function saveSettings() {
+  localStorage.setItem('settings', JSON.stringify(settings));
+}
+
 const panesEl = document.getElementById('panes');
 const views = {};
 const panes = {};
@@ -63,12 +81,43 @@ for (const svc of SERVICES) {
   });
 }
 
+function isShown(svc) {
+  return fullService ? svc.id === fullService : !!visible[svc.id];
+}
+
 function applyVisible() {
+  // Pořadí: AI podle nastavení, GitHub a Azure DevOps za nimi.
+  const orderOf = (svc) => svc.ai
+    ? settings.order.indexOf(svc.id)
+    : AI_IDS.length + SERVICES.indexOf(svc);
   for (const svc of SERVICES) {
-    panes[svc.id].classList.toggle('hidden', !visible[svc.id]);
-    if (showBoxes[svc.id]) showBoxes[svc.id].checked = !!visible[svc.id];
+    panes[svc.id].style.order = orderOf(svc);
+    panes[svc.id].classList.toggle('hidden', !isShown(svc));
+    if (showBoxes[svc.id]) showBoxes[svc.id].checked = isShown(svc);
+  }
+  panesEl.className = `layout-${settings.layout}`;
+  if (settings.layout === 'grid') {
+    const count = SERVICES.filter(isShown).length || 1;
+    const cols = Math.ceil(Math.sqrt(count));
+    panesEl.style.gridTemplateColumns = `repeat(${cols}, 1fr)`;
+    panesEl.style.gridAutoRows = '1fr';
+  } else {
+    panesEl.style.gridTemplateColumns = '';
+    panesEl.style.gridAutoRows = '';
   }
   localStorage.setItem('visible', JSON.stringify(visible));
+}
+
+function onShowToggle(svc, checked) {
+  if (settings.devBehavior === 'full' && !svc.ai) {
+    // Přepínač přes celou obrazovku; odškrtnutí vrátí původní panely.
+    fullService = checked ? svc.id : null;
+    visible[svc.id] = false;
+  } else {
+    fullService = null;
+    visible[svc.id] = checked;
+  }
+  applyVisible();
 }
 
 // --- Zaškrtávátka ---------------------------------------------------------
@@ -79,10 +128,7 @@ function makeToggle(container, svc, state, onChange) {
   const box = document.createElement('input');
   box.type = 'checkbox';
   box.checked = !!state[svc.id];
-  box.addEventListener('change', () => {
-    state[svc.id] = box.checked;
-    onChange();
-  });
+  box.addEventListener('change', () => onChange(box.checked));
   label.append(box, document.createTextNode(svc.name));
   container.appendChild(label);
   return box;
@@ -90,15 +136,87 @@ function makeToggle(container, svc, state, onChange) {
 
 const showToggles = document.getElementById('show-toggles');
 for (const svc of SERVICES) {
-  showBoxes[svc.id] = makeToggle(showToggles, svc, visible, applyVisible);
+  showBoxes[svc.id] = makeToggle(showToggles, svc, visible,
+    (checked) => onShowToggle(svc, checked));
 }
 
 const sendToggles = document.getElementById('send-toggles');
 for (const svc of SERVICES.filter((s) => s.ai)) {
-  sendBoxes[svc.id] = makeToggle(sendToggles, svc, sendTo, () => {
+  sendBoxes[svc.id] = makeToggle(sendToggles, svc, sendTo, (checked) => {
+    sendTo[svc.id] = checked;
     localStorage.setItem('sendTo', JSON.stringify(sendTo));
   });
 }
+
+// --- Nastavení --------------------------------------------------------------
+
+const settingsEl = document.getElementById('settings');
+const settingsToggle = document.getElementById('settings-toggle');
+settingsToggle.addEventListener('click', () => {
+  settingsEl.hidden = !settingsEl.hidden;
+  settingsToggle.setAttribute('aria-pressed', String(!settingsEl.hidden));
+});
+
+const orderList = document.getElementById('order-list');
+function renderOrder() {
+  orderList.innerHTML = '';
+  settings.order.forEach((id, index) => {
+    const svc = SERVICES.find((s) => s.id === id);
+    const row = document.createElement('div');
+    row.className = 'order-row';
+    const name = document.createElement('span');
+    name.className = 'order-name';
+    name.textContent = `${index + 1}. ${svc.name}`;
+    const up = document.createElement('button');
+    up.textContent = '↑';
+    up.title = 'Posunout výš';
+    up.disabled = index === 0;
+    const down = document.createElement('button');
+    down.textContent = '↓';
+    down.title = 'Posunout níž';
+    down.disabled = index === settings.order.length - 1;
+    const move = (delta) => {
+      const other = index + delta;
+      [settings.order[index], settings.order[other]] =
+        [settings.order[other], settings.order[index]];
+      saveSettings();
+      renderOrder();
+      applyVisible();
+    };
+    up.addEventListener('click', () => move(-1));
+    down.addEventListener('click', () => move(1));
+    row.append(name, up, down);
+    orderList.appendChild(row);
+  });
+}
+renderOrder();
+
+document.querySelectorAll('input[name="dev-behavior"]').forEach((radio) => {
+  radio.checked = radio.value === settings.devBehavior;
+  radio.addEventListener('change', () => {
+    settings.devBehavior = radio.value;
+    if (settings.devBehavior === 'full') {
+      // V režimu přepínače nejsou GitHub/Azure běžné panely.
+      visible.github = false;
+      visible.azure = false;
+      fullService = null;
+    } else if (fullService) {
+      visible[fullService] = true;
+      fullService = null;
+    }
+    saveSettings();
+    applyVisible();
+  });
+});
+
+document.querySelectorAll('input[name="layout"]').forEach((radio) => {
+  radio.checked = radio.value === settings.layout;
+  radio.addEventListener('change', () => {
+    settings.layout = radio.value;
+    saveSettings();
+    applyVisible();
+  });
+});
 
 // --- Composer -------------------------------------------------------------
 
@@ -252,6 +370,7 @@ async function sendPrompt() {
   if (!targets.length) { statusEl.textContent = 'Vyber aspoň jednu AI.'; return; }
 
   // Cílové AI musí být vidět, ať je vidět, co se v nich děje.
+  fullService = null;
   for (const svc of targets) visible[svc.id] = true;
   applyVisible();
 
@@ -283,8 +402,7 @@ promptEl.addEventListener('keydown', (event) => {
 function toggleService(index) {
   const svc = SERVICES[index];
   if (!svc) return;
-  visible[svc.id] = !visible[svc.id];
-  applyVisible();
+  onShowToggle(svc, !isShown(svc));
 }
 
 window.addEventListener('keydown', (event) => {
