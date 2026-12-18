@@ -16,7 +16,8 @@
       "target": [
         "AppImage",
         "deb"
-      ]
+      ],
+      "syncDesktopName": true
     },
     "productName": "MyAIClient",
     "win": {
@@ -32,9 +33,9 @@
   "main": "main.js",
   "name": "my-ai-client",
   "scripts": {
-    "dist": "electron-builder",
-    "dist:linux": "electron-builder --linux",
-    "dist:win": "electron-builder --win",
+    "dist": "electron-builder --publish never",
+    "dist:linux": "electron-builder --linux --publish never",
+    "dist:win": "electron-builder --win --publish never",
     "icon": "node scripts/generate-icon.js",
     "predist": "node scripts/generate-icon.js",
     "predist:linux": "node scripts/generate-icon.js",
@@ -45,5 +46,6 @@
   "homepage": "https://github.com/hrubymar/MyAIClient",
   "engines": {
     "node": ">=26"
-  }
+  },
+  "desktopName": "my-ai-client.desktop"
 }
