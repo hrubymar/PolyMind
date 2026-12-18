@@ -178,6 +178,66 @@ function isShown(svc) {
   return fullService ? svc.id === fullService : !!visible[svc.id];
 }
 
+// --- Nastavitelná šířka sloupců / výška řádků ---------------------------
+// Poměry se pamatují pro každé rozložení a počet panelů zvlášť
+// (localStorage layoutSizes), takže poslední rozložení zůstane i po restartu.
+let layoutSizes = {};
+try { layoutSizes = JSON.parse(localStorage.getItem('layoutSizes') || '{}'); } catch { layoutSizes = {}; }
+
+function fractionsFor(key, count) {
+  const saved = layoutSizes[key];
+  if (Array.isArray(saved) && saved.length === count &&
+      saved.every((v) => typeof v === 'number' && v > 0)) return [...saved];
+  return Array(count).fill(1);
+}
+
+function saveFractions(key, fractions) {
+  layoutSizes[key] = fractions.map((v) => Math.round(v * 1000) / 1000);
+  localStorage.setItem('layoutSizes', JSON.stringify(layoutSizes));
+}
+
+function trackTemplate(fractions) {
+  return fractions.map((f) => `${f}fr`).join(' 6px ');
+}
+
+function makeDivider(axis, fractions, index, key, apply) {
+  const divider = document.createElement('div');
+  divider.className = `divider divider-${axis}`;
+  divider.title = t('dragResize');
+  divider.addEventListener('pointerdown', (event) => {
+    event.preventDefault();
+    divider.setPointerCapture(event.pointerId);
+    const startPos = axis === 'x' ? event.clientX : event.clientY;
+    const startA = fractions[index];
+    const startB = fractions[index + 1];
+    const total = fractions.reduce((a, b) => a + b, 0);
+    const rect = panesEl.getBoundingClientRect();
+    const size = axis === 'x' ? rect.width : rect.height;
+    const onMove = (moveEvent) => {
+      const pos = axis === 'x' ? moveEvent.clientX : moveEvent.clientY;
+      const delta = ((pos - startPos) / size) * total;
+      const min = 0.2;
+      const clamped = Math.max(min - startA, Math.min(startB - min, delta));
+      fractions[index] = startA + clamped;
+      fractions[index + 1] = startB - clamped;
+      apply();
+    };
+    const onUp = () => {
+      divider.removeEventListener('pointermove', onMove);
+      divider.removeEventListener('pointerup', onUp);
+      saveFractions(key, fractions);
+    };
+    divider.addEventListener('pointermove', onMove);
+    divider.addEventListener('pointerup', onUp);
+  });
+  divider.addEventListener('dblclick', () => {
+    fractions.fill(1);
+    saveFractions(key, fractions);
+    apply();
+  });
+  return divider;
+}
+
 function applyVisible() {
   // Pořadí: AI podle nastavení, GitHub a Azure DevOps za nimi.
   const orderOf = (svc) => svc.ai
@@ -192,14 +252,74 @@ function applyVisible() {
     }
   }
   panesEl.className = `layout-${settings.layout}`;
-  if (settings.layout === 'grid') {
-    const count = SERVICES.filter(isShown).length || 1;
-    const cols = Math.ceil(Math.sqrt(count));
-    panesEl.style.gridTemplateColumns = `repeat(${cols}, 1fr)`;
-    panesEl.style.gridAutoRows = '1fr';
+  for (const divider of panesEl.querySelectorAll('.divider')) divider.remove();
+
+  const shown = SERVICES.filter(isShown).sort((a, b) => orderOf(a) - orderOf(b));
+  const count = Math.max(shown.length, 1);
+  panesEl.style.gridTemplateColumns = '';
+  panesEl.style.gridTemplateRows = '';
+  panesEl.style.gridAutoRows = '';
+
+  if (settings.layout === 'columns') {
+    const fractions = fractionsFor(`columns:${count}`, count);
+    const apply = () => {
+      panesEl.style.gridTemplateColumns = trackTemplate(fractions);
+    };
+    panesEl.style.gridTemplateRows = '1fr';
+    shown.forEach((svc, i) => {
+      panes[svc.id].style.gridColumn = String(2 * i + 1);
+      panes[svc.id].style.gridRow = '1';
+      if (i < shown.length - 1) {
+        const divider = makeDivider('x', fractions, i, `columns:${count}`, apply);
+        divider.style.gridColumn = String(2 * i + 2);
+        divider.style.gridRow = '1';
+        panesEl.appendChild(divider);
+      }
+    });
+    apply();
+  } else if (settings.layout === 'rows') {
+    const fractions = fractionsFor(`rows:${count}`, count);
+    const apply = () => {
+      panesEl.style.gridTemplateRows = trackTemplate(fractions);
+    };
+    panesEl.style.gridTemplateColumns = '1fr';
+    shown.forEach((svc, i) => {
+      panes[svc.id].style.gridColumn = '1';
+      panes[svc.id].style.gridRow = String(2 * i + 1);
+      if (i < shown.length - 1) {
+        const divider = makeDivider('y', fractions, i, `rows:${count}`, apply);
+        divider.style.gridColumn = '1';
+        divider.style.gridRow = String(2 * i + 2);
+        panesEl.appendChild(divider);
+      }
+    });
+    apply();
   } else {
-    panesEl.style.gridTemplateColumns = '';
-    panesEl.style.gridAutoRows = '';
+    const cols = Math.ceil(Math.sqrt(count));
+    const rows = Math.ceil(count / cols);
+    const colFractions = fractionsFor(`grid:${count}:cols`, cols);
+    const rowFractions = fractionsFor(`grid:${count}:rows`, rows);
+    const apply = () => {
+      panesEl.style.gridTemplateColumns = trackTemplate(colFractions);
+      panesEl.style.gridTemplateRows = trackTemplate(rowFractions);
+    };
+    shown.forEach((svc, i) => {
+      panes[svc.id].style.gridColumn = String(2 * (i % cols) + 1);
+      panes[svc.id].style.gridRow = String(2 * Math.floor(i / cols) + 1);
+    });
+    for (let c = 0; c < cols - 1; c++) {
+      const divider = makeDivider('x', colFractions, c, `grid:${count}:cols`, apply);
+      divider.style.gridColumn = String(2 * c + 2);
+      divider.style.gridRow = `1 / ${2 * rows}`;
+      panesEl.appendChild(divider);
+    }
+    for (let r = 0; r < rows - 1; r++) {
+      const divider = makeDivider('y', rowFractions, r, `grid:${count}:rows`, apply);
+      divider.style.gridRow = String(2 * r + 2);
+      divider.style.gridColumn = `1 / ${2 * cols}`;
+      panesEl.appendChild(divider);
+    }
+    apply();
   }
   localStorage.setItem('visible', JSON.stringify(visible));
 }
