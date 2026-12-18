@@ -578,7 +578,7 @@ function waitForLoad(view, timeoutMs = 20000) {
   });
 }
 
-async function newChatUrl(svc, text) {
+function newChatUrl(svc, text) {
   // Grok a Claude umí prompt předvyplnit z URL (?q=); zbytek se
   // dopíše/odešle injekcí jako u ostatních.
   if (svc.id === 'grok') return `https://grok.com/?q=${encodeURIComponent(text)}`;
