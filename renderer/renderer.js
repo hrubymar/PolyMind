@@ -1,80 +1,303 @@
-const HOME = { grok: 'https://grok.com', muse: 'https://muse.ai' };
-const views = {
-  grok: document.getElementById('view-grok'),
-  muse: document.getElementById('view-muse'),
-};
-const panes = {
-  grok: document.getElementById('pane-grok'),
-  muse: document.getElementById('pane-muse'),
-};
-const splitter = document.getElementById('splitter');
+const SERVICES = [
+  { id: 'grok', name: 'Grok', ai: true, home: 'https://grok.com', newChat: 'https://grok.com/' },
+  { id: 'muse', name: 'Muse', ai: true, home: 'https://muse.ai', newChat: 'https://muse.ai/' },
+  { id: 'cursor', name: 'Cursor', ai: true, home: 'https://cursor.com/agents', newChat: 'https://cursor.com/agents' },
+  { id: 'github', name: 'GitHub', ai: false, home: 'https://github.com/' },
+  { id: 'azure', name: 'Azure DevOps', ai: false, home: 'https://dev.azure.com/' },
+];
+
+const DEFAULT_VISIBLE = { grok: true, muse: true, cursor: true, github: false, azure: false };
+const DEFAULT_SEND = { grok: true, muse: true, cursor: true };
+
+function loadState(key, defaults) {
+  try {
+    return { ...defaults, ...JSON.parse(localStorage.getItem(key) || '{}') };
+  } catch {
+    return { ...defaults };
+  }
+}
+
+const visible = loadState('visible', DEFAULT_VISIBLE);
+const sendTo = loadState('sendTo', DEFAULT_SEND);
+let composerOpen = localStorage.getItem('composerOpen') === '1';
+
 const panesEl = document.getElementById('panes');
+const views = {};
+const panes = {};
+const showBoxes = {};
+const sendBoxes = {};
 
-let mode = localStorage.getItem('mode') || 'both';
-let split = parseFloat(localStorage.getItem('split')) || 50; // % pro Grok
+// --- Panely ---------------------------------------------------------------
 
-function applyLayout() {
-  panes.grok.classList.toggle('hidden', mode === 'muse');
-  panes.muse.classList.toggle('hidden', mode === 'grok');
-  splitter.classList.toggle('hidden', mode !== 'both');
-  panes.grok.style.flexBasis = mode === 'both' ? `${split}%` : '100%';
-  document.querySelectorAll('[data-mode]').forEach((btn) => {
-    btn.classList.toggle('active', btn.dataset.mode === mode);
+for (const svc of SERVICES) {
+  const pane = document.createElement('section');
+  pane.className = 'pane';
+  pane.id = `pane-${svc.id}`;
+  pane.innerHTML = `
+    <div class="pane-head">
+      <strong>${svc.name}</strong>
+      <span class="spacer"></span>
+      <button data-act="back" title="Zpět">←</button>
+      <button data-act="forward" title="Vpřed">→</button>
+      <button data-act="reload" title="Obnovit">⟳</button>
+      <button data-act="home" title="Domů">⌂</button>
+    </div>`;
+  const view = document.createElement('webview');
+  view.id = `view-${svc.id}`;
+  view.setAttribute('src', svc.home);
+  view.setAttribute('partition', `persist:${svc.id}`);
+  view.setAttribute('allowpopups', '');
+  pane.appendChild(view);
+  panesEl.appendChild(pane);
+  panes[svc.id] = pane;
+  views[svc.id] = view;
+
+  pane.querySelectorAll('[data-act]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const act = btn.dataset.act;
+      if (act === 'back' && view.canGoBack()) view.goBack();
+      if (act === 'forward' && view.canGoForward()) view.goForward();
+      if (act === 'reload') view.reload();
+      if (act === 'home') view.loadURL(svc.home);
+    });
   });
-  localStorage.setItem('mode', mode);
-  localStorage.setItem('split', String(split));
 }
 
-function setMode(next) {
-  mode = next;
-  applyLayout();
+function applyVisible() {
+  for (const svc of SERVICES) {
+    panes[svc.id].classList.toggle('hidden', !visible[svc.id]);
+    if (showBoxes[svc.id]) showBoxes[svc.id].checked = !!visible[svc.id];
+  }
+  localStorage.setItem('visible', JSON.stringify(visible));
 }
 
-document.querySelectorAll('[data-mode]').forEach((btn) => {
-  btn.addEventListener('click', () => setMode(btn.dataset.mode));
-});
+// --- Zaškrtávátka ---------------------------------------------------------
 
-document.querySelectorAll('[data-act]').forEach((btn) => {
-  btn.addEventListener('click', () => {
-    const view = views[btn.dataset.pane];
-    const act = btn.dataset.act;
-    if (act === 'back' && view.canGoBack()) view.goBack();
-    if (act === 'forward' && view.canGoForward()) view.goForward();
-    if (act === 'reload') view.reload();
-    if (act === 'home') view.loadURL(HOME[btn.dataset.pane]);
+function makeToggle(container, svc, state, onChange) {
+  const label = document.createElement('label');
+  label.className = 'toggle' + (svc.ai ? '' : ' non-ai');
+  const box = document.createElement('input');
+  box.type = 'checkbox';
+  box.checked = !!state[svc.id];
+  box.addEventListener('change', () => {
+    state[svc.id] = box.checked;
+    onChange();
   });
+  label.append(box, document.createTextNode(svc.name));
+  container.appendChild(label);
+  return box;
+}
+
+const showToggles = document.getElementById('show-toggles');
+for (const svc of SERVICES) {
+  showBoxes[svc.id] = makeToggle(showToggles, svc, visible, applyVisible);
+}
+
+const sendToggles = document.getElementById('send-toggles');
+for (const svc of SERVICES.filter((s) => s.ai)) {
+  sendBoxes[svc.id] = makeToggle(sendToggles, svc, sendTo, () => {
+    localStorage.setItem('sendTo', JSON.stringify(sendTo));
+  });
+}
+
+// --- Composer -------------------------------------------------------------
+
+const composerEl = document.getElementById('composer');
+const composerToggle = document.getElementById('composer-toggle');
+const promptEl = document.getElementById('prompt');
+const sendBtn = document.getElementById('send');
+const statusEl = document.getElementById('status');
+
+function applyComposer() {
+  composerEl.hidden = !composerOpen;
+  composerToggle.setAttribute('aria-pressed', String(composerOpen));
+  localStorage.setItem('composerOpen', composerOpen ? '1' : '0');
+  if (composerOpen) promptEl.focus();
+}
+
+composerToggle.addEventListener('click', () => {
+  composerOpen = !composerOpen;
+  applyComposer();
 });
 
-// Tažení předělu. Webview během tažení nesmí krást události myši.
-splitter.addEventListener('pointerdown', (event) => {
-  splitter.setPointerCapture(event.pointerId);
-  splitter.classList.add('dragging');
-  Object.values(views).forEach((v) => { v.style.pointerEvents = 'none'; });
+// Skript, který se spustí uvnitř stránky AI: najde vstupní pole, vloží text
+// a odešle (tlačítkem, jinak Enterem). Vrací { ok, detail }.
+function buildInjectScript(text) {
+  return `(async () => {
+    const TEXT = ${JSON.stringify(text)};
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const visibleEl = (el) => {
+      const r = el.getBoundingClientRect();
+      const style = getComputedStyle(el);
+      return r.width > 80 && r.height > 18 && style.visibility !== 'hidden' && style.display !== 'none';
+    };
+    const findInput = () => {
+      const candidates = [...document.querySelectorAll(
+        'textarea, [contenteditable="true"], div[role="textbox"]')].filter(visibleEl);
+      const scored = candidates.map((el) => {
+        const hint = ((el.getAttribute('placeholder') || '') + ' ' +
+          (el.getAttribute('aria-label') || '')).toLowerCase();
+        if (/search|hledat|e-?mail|password|heslo/.test(hint)) return { el, score: -1 };
+        const r = el.getBoundingClientRect();
+        let score = r.width;
+        if (/ask|message|prompt|zpráv|napiš|chat|agent|task|úkol/.test(hint)) score += 10000;
+        if (el.tagName === 'TEXTAREA') score += 1000;
+        return { el, score };
+      }).filter((c) => c.score >= 0).sort((a, b) => b.score - a.score);
+      return scored.length ? scored[0].el : null;
+    };
 
-  const move = (e) => {
-    const rect = panesEl.getBoundingClientRect();
-    split = Math.min(85, Math.max(15, ((e.clientX - rect.left) / rect.width) * 100));
-    applyLayout();
-  };
-  const up = () => {
-    splitter.classList.remove('dragging');
-    Object.values(views).forEach((v) => { v.style.pointerEvents = ''; });
-    splitter.removeEventListener('pointermove', move);
-    splitter.removeEventListener('pointerup', up);
-  };
-  splitter.addEventListener('pointermove', move);
-  splitter.addEventListener('pointerup', up);
+    let input = null;
+    for (let i = 0; i < 60 && !input; i++) { input = findInput(); if (!input) await sleep(250); }
+    if (!input) return { ok: false, detail: 'nenašla jsem vstupní pole (přihlášení?)' };
+
+    input.focus();
+    await sleep(150);
+    if (input.tagName === 'TEXTAREA' || input.tagName === 'INPUT') {
+      const proto = input.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+      const setter = Object.getOwnPropertyDescriptor(proto, 'value').set;
+      setter.call(input, TEXT);
+      input.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: TEXT }));
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    } else {
+      document.execCommand('selectAll', false, null);
+      if (!document.execCommand('insertText', false, TEXT)) {
+        input.textContent = TEXT;
+        input.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: TEXT }));
+      }
+    }
+    await sleep(400);
+
+    const valueNow = () => (input.value !== undefined ? input.value : input.textContent || '');
+    if (!valueNow().includes(TEXT.slice(0, 20))) {
+      return { ok: false, detail: 'text se nepodařilo vložit do pole' };
+    }
+
+    const inputRect = input.getBoundingClientRect();
+    const buttons = [...document.querySelectorAll('button, [role="button"]')]
+      .filter((b) => {
+        const r = b.getBoundingClientRect();
+        return r.width > 10 && r.height > 10 && !b.disabled &&
+          b.getAttribute('aria-disabled') !== 'true';
+      });
+    const sendBtn = buttons
+      .map((b) => {
+        const label = ((b.getAttribute('aria-label') || '') + ' ' + (b.title || '') + ' ' +
+          (b.textContent || '')).toLowerCase().trim();
+        let score = -1;
+        if (/^(send|odeslat|submit|spustit|start|run|create|vytvořit)/.test(label)) score = 100;
+        else if (/send|odeslat|submit/.test(label)) score = 50;
+        else if (b.type === 'submit') score = 40;
+        if (score >= 0) {
+          const r = b.getBoundingClientRect();
+          score -= Math.hypot(r.left - inputRect.right, r.top - inputRect.top) / 100;
+        }
+        return { b, score };
+      })
+      .filter((c) => c.score >= 0)
+      .sort((a, b) => b.score - a.score)[0];
+
+    const urlBefore = location.href;
+    if (sendBtn) {
+      sendBtn.b.click();
+    } else {
+      for (const type of ['keydown', 'keypress', 'keyup']) {
+        input.dispatchEvent(new KeyboardEvent(type, {
+          key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true,
+        }));
+      }
+    }
+
+    for (let i = 0; i < 20; i++) {
+      await sleep(300);
+      if (!valueNow().includes(TEXT.slice(0, 20)) || location.href !== urlBefore) {
+        return { ok: true, detail: 'odesláno' };
+      }
+    }
+    return { ok: true, detail: 'odesláno (neověřeno)' };
+  })()`;
+}
+
+function waitForLoad(view, timeoutMs = 20000) {
+  return new Promise((resolve) => {
+    const done = () => { cleanup(); resolve(); };
+    const timer = setTimeout(done, timeoutMs);
+    const cleanup = () => {
+      clearTimeout(timer);
+      view.removeEventListener('did-finish-load', done);
+      view.removeEventListener('did-fail-load', done);
+    };
+    view.addEventListener('did-finish-load', done);
+    view.addEventListener('did-fail-load', done);
+  });
+}
+
+async function sendToService(svc, text) {
+  const view = views[svc.id];
+  const loaded = waitForLoad(view);
+  view.loadURL(svc.newChat);
+  await loaded;
+  const result = await Promise.race([
+    view.executeJavaScript(buildInjectScript(text)),
+    new Promise((resolve) => setTimeout(
+      () => resolve({ ok: false, detail: 'vypršel časový limit' }), 30000)),
+  ]);
+  return result;
+}
+
+async function sendPrompt() {
+  const text = promptEl.value.trim();
+  const targets = SERVICES.filter((s) => s.ai && sendTo[s.id]);
+  if (!text) { statusEl.textContent = 'Nejdřív napiš zadání.'; promptEl.focus(); return; }
+  if (!targets.length) { statusEl.textContent = 'Vyber aspoň jednu AI.'; return; }
+
+  // Cílové AI musí být vidět, ať je vidět, co se v nich děje.
+  for (const svc of targets) visible[svc.id] = true;
+  applyVisible();
+
+  sendBtn.disabled = true;
+  statusEl.textContent = `Odesílám do: ${targets.map((s) => s.name).join(', ')}…`;
+  const results = await Promise.all(targets.map(async (svc) => {
+    try {
+      const r = await sendToService(svc, text);
+      return `${svc.name} ${r.ok ? '✓' : '✗'} ${r.detail}`;
+    } catch (err) {
+      return `${svc.name} ✗ ${err.message || err}`;
+    }
+  }));
+  statusEl.textContent = results.join(' · ');
+  sendBtn.disabled = false;
+  if (results.every((r) => r.includes('✓'))) promptEl.value = '';
+}
+
+sendBtn.addEventListener('click', sendPrompt);
+promptEl.addEventListener('keydown', (event) => {
+  if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
+    event.preventDefault();
+    sendPrompt();
+  }
 });
 
-splitter.addEventListener('dblclick', () => { split = 50; applyLayout(); });
+// --- Zkratky --------------------------------------------------------------
+
+function toggleService(index) {
+  const svc = SERVICES[index];
+  if (!svc) return;
+  visible[svc.id] = !visible[svc.id];
+  applyVisible();
+}
 
 window.addEventListener('keydown', (event) => {
   if (!(event.ctrlKey || event.metaKey)) return;
-  const modes = { 1: 'grok', 2: 'both', 3: 'muse' };
-  if (modes[event.key]) setMode(modes[event.key]);
+  const index = ['1', '2', '3', '4', '5'].indexOf(event.key);
+  if (index >= 0) toggleService(index);
 });
 
 // Zkratky zachycené v hlavním procesu, když je fokus uvnitř webview.
-window.desktop?.onSetMode(setMode);
+window.desktop?.onToggleService(toggleService);
 
-applyLayout();
+// Pro testy.
+window.MyAIClient = { SERVICES, buildInjectScript };
+
+applyVisible();
+applyComposer();

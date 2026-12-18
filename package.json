@@ -24,7 +24,7 @@
       "target": "nsis"
     }
   },
-  "description": "Grok a Muse vedle sebe v jedné desktopové aplikaci pro Windows a Linux",
+  "description": "Grok, Muse a Cursor vedle sebe v jedné desktopové aplikaci pro Windows a Linux, plus GitHub a Azure DevOps",
   "devDependencies": {
     "electron": "^45.8.2",
     "electron-builder": "^26.18.0"
@@ -42,7 +42,7 @@
     "predist:win": "node scripts/generate-icon.js",
     "start": "electron ."
   },
-  "version": "0.1.1",
+  "version": "0.2.0",
   "homepage": "https://github.com/hrubymar/MyAIClient",
   "engines": {
     "node": ">=26"

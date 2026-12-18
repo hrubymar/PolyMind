@@ -3,46 +3,29 @@
 <head>
   <meta charset="UTF-8">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self'; script-src 'self'">
-  <title>MyAIClient – Grok + Muse</title>
+  <title>MyAIClient – Grok + Muse + Cursor</title>
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
   <header id="toolbar">
-    <div class="modes" role="group" aria-label="Zobrazení">
-      <button data-mode="grok" title="Jen Grok (Ctrl+1)">Grok</button>
-      <button data-mode="both" title="Oba vedle sebe (Ctrl+2)">Oba</button>
-      <button data-mode="muse" title="Jen Muse (Ctrl+3)">Muse</button>
-    </div>
-    <span class="hint">Ctrl+1 / 2 / 3 přepíná zobrazení, předěl jde táhnout myší</span>
+    <span class="toolbar-label">Zobrazit:</span>
+    <div id="show-toggles" role="group" aria-label="Zobrazené služby"></div>
+    <span class="spacer"></span>
+    <span class="hint">Ctrl+1 až 5 přepíná panely</span>
+    <button id="composer-toggle" aria-pressed="false" title="Zobrazit pole pro novou konverzaci">✎ Nová konverzace</button>
   </header>
 
-  <main id="panes">
-    <section class="pane" id="pane-grok">
-      <div class="pane-head">
-        <strong>Grok</strong>
-        <span class="spacer"></span>
-        <button data-act="back" data-pane="grok" title="Zpět">←</button>
-        <button data-act="forward" data-pane="grok" title="Vpřed">→</button>
-        <button data-act="reload" data-pane="grok" title="Obnovit">⟳</button>
-        <button data-act="home" data-pane="grok" title="Domů">⌂</button>
-      </div>
-      <webview id="view-grok" src="https://grok.com" partition="persist:grok" allowpopups></webview>
-    </section>
+  <main id="panes"></main>
 
-    <div id="splitter" title="Táhnutím změníš poměr"></div>
-
-    <section class="pane" id="pane-muse">
-      <div class="pane-head">
-        <strong>Muse</strong>
-        <span class="spacer"></span>
-        <button data-act="back" data-pane="muse" title="Zpět">←</button>
-        <button data-act="forward" data-pane="muse" title="Vpřed">→</button>
-        <button data-act="reload" data-pane="muse" title="Obnovit">⟳</button>
-        <button data-act="home" data-pane="muse" title="Domů">⌂</button>
-      </div>
-      <webview id="view-muse" src="https://muse.ai" partition="persist:muse" allowpopups></webview>
-    </section>
-  </main>
+  <section id="composer" hidden>
+    <textarea id="prompt" rows="4" placeholder="Napiš zadání… odešle se jako nová konverzace do vybraných AI. (Ctrl+Enter odešle)"></textarea>
+    <div id="composer-row">
+      <span class="toolbar-label">Odeslat do:</span>
+      <div id="send-toggles" role="group" aria-label="AI pro odeslání"></div>
+      <button id="send">Odeslat</button>
+      <span id="status" role="status"></span>
+    </div>
+  </section>
 
   <script src="renderer.js"></script>
 </body>

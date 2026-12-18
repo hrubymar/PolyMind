@@ -1,19 +1,24 @@
 # MyAIClient
 
-Desktopová aplikace pro Windows a Linux, která zobrazí Grok (grok.com)
-a Muse (muse.ai) vedle sebe v jednom okně. Postavená na Electronu,
-takže oba weby běží v plnohodnotném Chromiu a přihlášení zůstává uložené
+Desktopová aplikace pro Windows a Linux, která zobrazí Grok (grok.com),
+Muse (muse.ai) a Cursor (cursor.com/agents) vedle sebe v jednom okně,
+volitelně i GitHub a Azure DevOps. Postavená na Electronu, takže všechny
+weby běží v plnohodnotném Chromiu a přihlášení zůstává uložené
 (každý web má vlastní trvalou session).
 
 ## Co umí
 
-- Grok a Muse vedle sebe, předěl jde táhnout myší (dvojklik = 50/50)
-- Přepínání zobrazení: jen Grok / oba / jen Muse (tlačítka nebo Ctrl+1/2/3)
+- Zaškrtávátka nahoře určují, které panely jsou vidět — klidně všechny
+  tři AI najednou, případně i GitHub a Azure DevOps (Ctrl+1 až 5)
+- Tlačítko „Nová konverzace“ zobrazí textové pole: pod ním zaškrtneš,
+  do kterých AI se má zadání odeslat, a tlačítko Odeslat (nebo Ctrl+Enter)
+  ho pošle do všech vybraných AI jako novou konverzaci a rovnou odešle
+  k vyřešení. Stav odeslání se vypíše pod polem.
 - V každém panelu zpět / vpřed / obnovit / domů, F5 nebo Ctrl+R obnoví panel
 - Přihlášení se pamatuje i po restartu aplikace
-- Odkazy ven z Groku/Muse se otevírají v systémovém prohlížeči,
+- Odkazy ven se otevírají v systémovém prohlížeči,
   přihlašovací okna zůstávají uvnitř aplikace
-- Poměr panelů i zvolené zobrazení si aplikace pamatuje
+- Zvolené panely i výběr AI pro odeslání si aplikace pamatuje
 
 ## Spuštění ze zdrojáků
 
@@ -24,7 +29,7 @@ npm install
 npm start
 ```
 
-Při prvním spuštění se v obou panelech přihlas jako v prohlížeči.
+Při prvním spuštění se v panelech přihlas jako v prohlížeči.
 Hesla aplikace nikam neposílá ani neukládá — drží si jen cookies
 session, stejně jako prohlížeč.
 
@@ -47,7 +52,10 @@ tamtéž přes Run workflow.
 ## Poznámky
 
 - Je to jen obal nad oficiálními weby, žádná neoficiální API.
-  Když Grok nebo Muse změní web, aplikace funguje dál.
+  Odeslání zadání vyplní vstupní pole na webu dané AI a klikne na
+  odeslání; když web změní vzhled, může být potřeba upravit hledání pole.
+- Cursor na webu jsou cloud agenti (cursor.com/agents) — zadání tam
+  zakládá nového agenta, který může potřebovat vybraný repozitář.
 - Někteří poskytovatelé přihlášení (hlavně Google) občas blokují
   přihlašování ve vložených prohlížečích. Pokud se ti to stane,
   přihlas se přes e-mail, X účet, resp. Meta účet.
