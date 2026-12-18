@@ -1,20 +1,23 @@
 # MyAIClient
 
-Desktopová aplikace pro Windows a Linux, která zobrazí Grok (grok.com),
-Muse (muse.ai) a Cursor (cursor.com/agents) vedle sebe v jednom okně,
-volitelně i GitHub a Azure DevOps. Postavená na Electronu, takže všechny
+Desktopová aplikace pro Windows a Linux, která zobrazí devět AI vedle
+sebe v jednom okně: Grok, Muse, Cursor, Claude, ChatGPT, Kimi K3
+(kimi.ai), DeepSeek, Gemini a Copilot, volitelně i GitHub a Azure DevOps. Postavená na Electronu, takže všechny
 weby běží v plnohodnotném Chromiu a přihlášení zůstává uložené
 (každý web má vlastní trvalou session).
 
 ## Co umí
 
 - Zaškrtávátka nahoře určují, které panely jsou vidět — klidně všechny
-  tři AI najednou, případně i GitHub a Azure DevOps (Ctrl+1 až 5)
+  AI najednou, případně i GitHub a Azure DevOps (Ctrl+1 až 9 podle
+  pořadí v nastavení)
 - Tlačítko „Nová konverzace“ zobrazí textové pole: pod ním zaškrtneš,
   do kterých AI se má zadání odeslat, a tlačítko Odeslat (nebo Ctrl+Enter)
   ho pošle do všech vybraných AI jako novou konverzaci a rovnou odešle
   k vyřešení. Stav odeslání se vypíše pod polem.
-- Nastavení (⚙): pořadí AI klientů (šipky nahoru/dolů), chování
+- Nastavení (⚙): pořadí AI klientů (šipky nahoru/dolů) a u každé AI
+  zaškrtávátko, jestli se vůbec má nabízet ve volbách nahoře a v nové
+  konverzaci; dále chování
   GitHubu a Azure DevOps — panel jako část obrazovky, nebo přepínač
   přes celou obrazovku — a rozdělení obrazovky na sloupce, řádky
   nebo čtverce (mřížku)
@@ -55,7 +58,7 @@ npm run dist:win     # Windows: NSIS instalátor (.exe)
 npm run dist:linux   # Linux: AppImage + .deb
 ```
 
-Ikona se před sestavením vygeneruje sama (`scripts/generate-icon.js`),
+Ikona („orbitální jádro“) se před sestavením vygeneruje sama (`scripts/generate-icon.js`),
 takže v repozitáři žádný binární soubor není. Výsledek najdeš ve složce `dist/`. Windows instalátor je nejlepší
 sestavovat na Windows (na Linuxu by electron-builder potřeboval Wine),
 Linux balíčky zase na Linuxu. Jednodušší je GitHub Actions workflow

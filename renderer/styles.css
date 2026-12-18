@@ -107,7 +107,9 @@ button:disabled { opacity: .55; cursor: default; }
   padding: 2px 0;
   font-size: 13.5px;
 }
-.order-row .order-name { width: 72px; }
+.order-row .order-name { width: 96px; }
+.order-row input[type="checkbox"] { accent-color: #3d5afe; margin: 0; cursor: pointer; }
+.order-row.disabled-ai .order-name { opacity: .45; text-decoration: line-through; }
 .order-row button { padding: 2px 8px; font-size: 12px; border-radius: 6px; }
 .order-row button:disabled { opacity: .35; }
 

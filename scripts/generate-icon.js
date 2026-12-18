@@ -1,55 +1,142 @@
 // Vygeneruje build/icon.png (512×512) jen s pomocí Node.js, bez závislostí.
-// Levá polovina tmavá s písmenem G (Grok), pravá modrá s M (Muse).
+//
+// Motiv: „orbitální jádro“ — zářící jádro uprostřed a tři barevné
+// orbity s uzly kolem něj, jako několik AI kroužících kolem jednoho
+// okna. Kresleno přes vzdálenostní funkce (SDF) s 2× supersamplingem,
+// takže hrany jsou hladké i v malé velikosti v docku/taskbaru.
 const fs = require('node:fs');
 const path = require('node:path');
 const zlib = require('node:zlib');
 
 const SIZE = 512;
-const pixels = Buffer.alloc(SIZE * SIZE * 4);
+const SS = 2; // supersampling
+const W = SIZE * SS;
+const hi = new Float32Array(W * W * 4); // RGBA 0..255, alfa 0..1
 
-const GLYPHS = {
-  G: ['01110', '10001', '10000', '10111', '10001', '10001', '01110'],
-  M: ['10001', '11011', '10101', '10101', '10001', '10001', '10001'],
-};
+const clamp01 = (v) => Math.min(1, Math.max(0, v));
+const lerp = (a, b, t) => a + (b - a) * t;
+const mix = (c1, c2, t) => c1.map((v, i) => lerp(v, c2[i], t));
+// Hladký přechod: 1 uvnitř, 0 venku, měkká hrana o šířce `soft`.
+const falloff = (dist, soft) => clamp01(0.5 - dist / soft);
 
-function setPixel(x, y, [r, g, b, a]) {
-  const i = (y * SIZE + x) * 4;
-  pixels[i] = r; pixels[i + 1] = g; pixels[i + 2] = b; pixels[i + 3] = a;
+function blend(x, y, color, alpha) {
+  if (alpha <= 0) return;
+  const i = (y * W + x) * 4;
+  const a = clamp01(alpha);
+  hi[i] = lerp(hi[i], color[0], a);
+  hi[i + 1] = lerp(hi[i + 1], color[1], a);
+  hi[i + 2] = lerp(hi[i + 2], color[2], a);
+  hi[i + 3] = Math.max(hi[i + 3], a);
 }
 
-function insideRounded(x, y) {
-  const r = 96, m = 8;
-  const cx = Math.min(Math.max(x, m + r), SIZE - m - r);
-  const cy = Math.min(Math.max(y, m + r), SIZE - m - r);
-  return (x - cx) ** 2 + (y - cy) ** 2 <= r * r;
+// Vzdálenost od zaobleného čtverce (záporná uvnitř).
+function roundedRectDist(x, y, inset, radius) {
+  const cx = W / 2, cy = W / 2;
+  const hx = W / 2 - inset - radius, hy = W / 2 - inset - radius;
+  const qx = Math.abs(x - cx) - hx, qy = Math.abs(y - cy) - hy;
+  const ax = Math.max(qx, 0), ay = Math.max(qy, 0);
+  return Math.hypot(ax, ay) + Math.min(Math.max(qx, qy), 0) - radius;
 }
 
-for (let y = 0; y < SIZE; y++) {
-  for (let x = 0; x < SIZE; x++) {
-    if (!insideRounded(x, y)) continue;
-    setPixel(x, y, x < SIZE / 2 ? [15, 16, 20, 255] : [61, 90, 254, 255]);
-    if (Math.abs(x - SIZE / 2) < 2) setPixel(x, y, [255, 255, 255, 90]);
+// Orbity: úhel natočení, poloosy, barva, poloha uzlu (parametr t).
+const ORBITS = [
+  { angle: -0.42, a: 0.40, b: 0.155, color: [34, 211, 238], nodeT: 0.35, nodeR: 0.040 }, // azurová
+  { angle: 0.62, a: 0.40, b: 0.155, color: [167, 139, 250], nodeT: 2.55, nodeR: 0.034 }, // fialová
+  { angle: 1.62, a: 0.40, b: 0.155, color: [244, 114, 182], nodeT: 4.45, nodeR: 0.030 }, // růžová
+];
+
+// Deterministické „hvězdy“ v pozadí.
+const STARS = Array.from({ length: 90 }, (_, i) => {
+  const rnd = (seed) => {
+    const v = Math.sin(seed * 127.1 + i * 311.7) * 43758.5453;
+    return v - Math.floor(v);
+  };
+  return { x: rnd(1), y: rnd(2), r: 0.0016 + rnd(3) * 0.0028, a: 0.25 + rnd(4) * 0.55 };
+});
+
+const BG_A = [10, 14, 38];    // hluboká námořnická
+const BG_B = [38, 16, 78];    // indigo
+const CORE_A = [255, 255, 255];
+const CORE_B = [56, 189, 248];
+
+for (let y = 0; y < W; y++) {
+  for (let x = 0; x < W; x++) {
+    const u = x / W, v = y / W;             // 0..1
+    const px = u - 0.5, py = v - 0.5;       // střed 0,0
+    const distC = Math.hypot(px, py);
+
+    // Pozadí: zaoblený čtverec s diagonálním gradientem a záři uprostřed.
+    const bgDist = roundedRectDist(x, y, 0.035 * W, 0.225 * W);
+    const bgAlpha = falloff(bgDist, 2.5);
+    if (bgAlpha <= 0) continue;
+    let bg = mix(BG_A, BG_B, clamp01((u + v) / 2));
+    const glow = Math.exp(-(distC * distC) / 0.055);
+    bg = mix(bg, [30, 64, 140], glow * 0.55);
+    blend(x, y, bg, bgAlpha);
+
+    // Jemný světlý okraj čtverce.
+    const rim = falloff(Math.abs(bgDist + 1.6 * SS), 2.2 * SS) * 0.5;
+    blend(x, y, [129, 140, 248], rim * bgAlpha);
+
+    // Hvězdy.
+    for (const star of STARS) {
+      const d = Math.hypot(u - star.x, v - star.y);
+      if (d < star.r * 3) {
+        blend(x, y, [226, 232, 255], falloff(d - star.r, star.r * 2) * star.a * bgAlpha);
+      }
+    }
+
+    // Orbity: záře + ostrá čára.
+    for (const orbit of ORBITS) {
+      const cos = Math.cos(-orbit.angle), sin = Math.sin(-orbit.angle);
+      const rx = px * cos - py * sin, ry = px * sin + py * cos;
+      const q = Math.hypot(rx / orbit.a, ry / orbit.b);
+      const ringDist = Math.abs(q - 1) * orbit.b * W; // přibližně v pixelech
+      blend(x, y, orbit.color, Math.exp(-(ringDist * ringDist) / (2 * (7 * SS) ** 2)) * 0.35 * bgAlpha);
+      blend(x, y, orbit.color, falloff(ringDist - 4.6 * SS, 2.4 * SS) * 0.95 * bgAlpha);
+    }
+
+    // Uzly na orbitách: barevný disk s bílým středem.
+    for (const orbit of ORBITS) {
+      const cos = Math.cos(orbit.angle), sin = Math.sin(orbit.angle);
+      const ex = orbit.a * Math.cos(orbit.nodeT), ey = orbit.b * Math.sin(orbit.nodeT);
+      const nx = ex * cos - ey * sin, ny = ex * sin + ey * cos;
+      const d = Math.hypot(px - nx, py - ny) * W;
+      blend(x, y, orbit.color, Math.exp(-(d * d) / (2 * (16 * SS) ** 2)) * 0.5 * bgAlpha);
+      blend(x, y, orbit.color, falloff(d - orbit.nodeR * W, 2.4 * SS) * bgAlpha);
+      blend(x, y, [255, 255, 255], falloff(d - orbit.nodeR * 0.42 * W, 2 * SS) * bgAlpha);
+    }
+
+    // Jádro: gradientní koule s čtyřcípou jiskrou.
+    const coreR = 0.108 * W;
+    const coreDist = distC * W;
+    blend(x, y, [56, 189, 248], Math.exp(-(coreDist * coreDist) / (2 * (52 * SS) ** 2)) * 0.55 * bgAlpha);
+    const coreT = clamp01(distC / 0.108);
+    const coreColor = mix(CORE_A, CORE_B, Math.pow(coreT, 1.4));
+    blend(x, y, coreColor, falloff(coreDist - coreR, 2.4 * SS) * bgAlpha);
+    // Jiskra: |x|^p + |y|^p tvar.
+    const spark = Math.pow(Math.abs(px) / 0.034, 1.6) + Math.pow(Math.abs(py) / 0.034, 1.6);
+    blend(x, y, [30, 58, 138], falloff((spark - 1) * 0.05 * W, 2 * SS) * 0.85 * bgAlpha);
   }
 }
 
-const BLOCK = 20;
-for (const [letter, centerX] of [['G', SIZE / 4], ['M', (3 * SIZE) / 4]]) {
-  const rows = GLYPHS[letter];
-  const w = rows[0].length * BLOCK, h = rows.length * BLOCK;
-  rows.forEach((row, ry) => {
-    [...row].forEach((bit, rx) => {
-      if (bit !== '1') return;
-      for (let dy = 0; dy < BLOCK; dy++) {
-        for (let dx = 0; dx < BLOCK; dx++) {
-          setPixel(
-            Math.round(centerX - w / 2 + rx * BLOCK + dx),
-            Math.round(SIZE / 2 - h / 2 + ry * BLOCK + dy),
-            [255, 255, 255, 255],
-          );
-        }
+// Downscale supersamplingu na cílovou velikost.
+const pixels = Buffer.alloc(SIZE * SIZE * 4);
+for (let y = 0; y < SIZE; y++) {
+  for (let x = 0; x < SIZE; x++) {
+    let r = 0, g = 0, b = 0, a = 0;
+    for (let dy = 0; dy < SS; dy++) {
+      for (let dx = 0; dx < SS; dx++) {
+        const i = ((y * SS + dy) * W + x * SS + dx) * 4;
+        r += hi[i]; g += hi[i + 1]; b += hi[i + 2]; a += hi[i + 3];
       }
-    });
-  });
+    }
+    const n = SS * SS, o = (y * SIZE + x) * 4;
+    pixels[o] = Math.round(r / n);
+    pixels[o + 1] = Math.round(g / n);
+    pixels[o + 2] = Math.round(b / n);
+    pixels[o + 3] = Math.round((a / n) * 255);
+  }
 }
 
 // Minimální PNG enkodér.

@@ -12,7 +12,7 @@ function createWindow() {
     minHeight: 560,
     autoHideMenuBar: true,
     backgroundColor: '#111318',
-    title: 'MyAIClient – Grok + Muse + Cursor',
+    title: 'MyAIClient',
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
@@ -95,7 +95,7 @@ app.whenReady().then(() => {
     contents.on('before-input-event', (event, input) => {
       if (input.type !== 'keyDown') return;
       const mod = input.control || input.meta;
-      if (mod && ['1', '2', '3', '4', '5'].includes(input.key)) {
+      if (mod && ['1', '2', '3', '4', '5', '6', '7', '8', '9'].includes(input.key)) {
         event.preventDefault();
         win.webContents.send('toggle-service', Number(input.key) - 1);
       } else if (input.key === 'F5' || (mod && input.key.toLowerCase() === 'r')) {

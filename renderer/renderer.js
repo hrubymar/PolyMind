@@ -2,6 +2,12 @@ const SERVICES = [
   { id: 'grok', name: 'Grok', ai: true, home: 'https://grok.com', newChat: 'https://grok.com/' },
   { id: 'muse', name: 'Muse', ai: true, home: 'https://muse.ai', newChat: 'https://muse.ai/' },
   { id: 'cursor', name: 'Cursor', ai: true, home: 'https://cursor.com/agents', newChat: 'https://cursor.com/agents' },
+  { id: 'claude', name: 'Claude', ai: true, home: 'https://claude.ai/', newChat: 'https://claude.ai/new' },
+  { id: 'chatgpt', name: 'ChatGPT', ai: true, home: 'https://chatgpt.com/', newChat: 'https://chatgpt.com/' },
+  { id: 'kimi', name: 'Kimi K3', ai: true, home: 'https://www.kimi.ai/', newChat: 'https://www.kimi.ai/' },
+  { id: 'deepseek', name: 'DeepSeek', ai: true, home: 'https://chat.deepseek.com/', newChat: 'https://chat.deepseek.com/' },
+  { id: 'gemini', name: 'Gemini', ai: true, home: 'https://gemini.google.com/app', newChat: 'https://gemini.google.com/app' },
+  { id: 'copilot', name: 'Copilot', ai: true, home: 'https://copilot.microsoft.com/', newChat: 'https://copilot.microsoft.com/' },
   { id: 'github', name: 'GitHub', ai: false, home: 'https://github.com/' },
   // Přímo přihlašovací vstup Azure DevOps: nepřihlášeného pošle na
   // Microsoft login a po přihlášení vrátí na https://dev.azure.com/
@@ -11,8 +17,8 @@ const SERVICES = [
     home: 'https://app.vssps.visualstudio.com/_signin?realm=dev.azure.com&reply_to=https%3A%2F%2Fdev.azure.com%2F' },
 ];
 
-const DEFAULT_VISIBLE = { grok: true, muse: true, cursor: true, github: false, azure: false };
-const DEFAULT_SEND = { grok: true, muse: true, cursor: true };
+const DEFAULT_VISIBLE = { grok: true, muse: true, cursor: true, github: false, azure: false }; // nové AI se zapnou zaškrtávátkem nahoře
+const DEFAULT_SEND = { grok: true, muse: true, cursor: true }; // ostatní AI si uživatel zaškrtne v composeru
 
 function loadState(key, defaults) {
   try {
@@ -29,13 +35,21 @@ let composerOpen = localStorage.getItem('composerOpen') === '1';
 const AI_IDS = SERVICES.filter((s) => s.ai).map((s) => s.id);
 const settings = loadState('settings', {
   order: [...AI_IDS],
+  enabled: {}, // id -> false znamená: AI se vůbec nenabízí ve volbách
   devBehavior: 'panel', // 'panel' = část obrazovky, 'full' = přes celou obrazovku
   layout: 'columns', // 'columns' | 'rows' | 'grid'
 });
-if (!Array.isArray(settings.order) ||
-    settings.order.length !== AI_IDS.length ||
-    !AI_IDS.every((id) => settings.order.includes(id))) {
-  settings.order = [...AI_IDS];
+// Migrace pořadí: uložené pořadí zachovat, nové AI přidat na konec.
+const savedOrder = Array.isArray(settings.order)
+  ? settings.order.filter((id) => AI_IDS.includes(id)) : [];
+settings.order = [...savedOrder, ...AI_IDS.filter((id) => !savedOrder.includes(id))];
+if (!settings.enabled || typeof settings.enabled !== 'object') settings.enabled = {};
+for (const id of AI_IDS) {
+  if (settings.enabled[id] === undefined) settings.enabled[id] = true;
+}
+
+function isEnabled(svc) {
+  return !svc.ai || settings.enabled[svc.id] !== false;
 }
 // GitHub/Azure zobrazené přes celou obrazovku (jen v režimu 'full').
 let fullService = null;
@@ -87,6 +101,7 @@ for (const svc of SERVICES) {
 }
 
 function isShown(svc) {
+  if (!isEnabled(svc)) return false;
   return fullService ? svc.id === fullService : !!visible[svc.id];
 }
 
@@ -140,18 +155,30 @@ function makeToggle(container, svc, state, onChange) {
 }
 
 const showToggles = document.getElementById('show-toggles');
-for (const svc of SERVICES) {
-  showBoxes[svc.id] = makeToggle(showToggles, svc, visible,
-    (checked) => onShowToggle(svc, checked));
-}
-
 const sendToggles = document.getElementById('send-toggles');
-for (const svc of SERVICES.filter((s) => s.ai)) {
-  sendBoxes[svc.id] = makeToggle(sendToggles, svc, sendTo, (checked) => {
-    sendTo[svc.id] = checked;
-    localStorage.setItem('sendTo', JSON.stringify(sendTo));
-  });
+
+// Volby nahoře i v composeru: jen povolené AI, v pořadí z nastavení;
+// GitHub a Azure DevOps za nimi (jen nahoře, nejsou cíle konverzace).
+function renderToggles() {
+  showToggles.innerHTML = '';
+  sendToggles.innerHTML = '';
+  for (const key of Object.keys(showBoxes)) delete showBoxes[key];
+  for (const key of Object.keys(sendBoxes)) delete sendBoxes[key];
+  const orderedAi = settings.order
+    .map((id) => SERVICES.find((s) => s.id === id))
+    .filter((svc) => svc && isEnabled(svc));
+  for (const svc of [...orderedAi, ...SERVICES.filter((s) => !s.ai)]) {
+    showBoxes[svc.id] = makeToggle(showToggles, svc, visible,
+      (checked) => onShowToggle(svc, checked));
+  }
+  for (const svc of orderedAi) {
+    sendBoxes[svc.id] = makeToggle(sendToggles, svc, sendTo, (checked) => {
+      sendTo[svc.id] = checked;
+      localStorage.setItem('sendTo', JSON.stringify(sendTo));
+    });
+  }
 }
+renderToggles();
 
 // --- Nastavení --------------------------------------------------------------
 
@@ -168,7 +195,19 @@ function renderOrder() {
   settings.order.forEach((id, index) => {
     const svc = SERVICES.find((s) => s.id === id);
     const row = document.createElement('div');
-    row.className = 'order-row';
+    row.className = 'order-row' + (settings.enabled[id] === false ? ' disabled-ai' : '');
+    const enabledBox = document.createElement('input');
+    enabledBox.type = 'checkbox';
+    enabledBox.checked = settings.enabled[id] !== false;
+    enabledBox.title = 'Zobrazovat ve volbách (nahoře a v nové konverzaci)';
+    enabledBox.addEventListener('change', () => {
+      settings.enabled[id] = enabledBox.checked;
+      if (!enabledBox.checked) visible[id] = false;
+      saveSettings();
+      renderOrder();
+      renderToggles();
+      applyVisible();
+    });
     const name = document.createElement('span');
     name.className = 'order-name';
     name.textContent = `${index + 1}. ${svc.name}`;
@@ -186,11 +225,12 @@ function renderOrder() {
         [settings.order[other], settings.order[index]];
       saveSettings();
       renderOrder();
+      renderToggles();
       applyVisible();
     };
     up.addEventListener('click', () => move(-1));
     down.addEventListener('click', () => move(1));
-    row.append(name, up, down);
+    row.append(enabledBox, name, up, down);
     orderList.appendChild(row);
   });
 }
@@ -370,7 +410,7 @@ async function sendToService(svc, text) {
 
 async function sendPrompt() {
   const text = promptEl.value.trim();
-  const targets = SERVICES.filter((s) => s.ai && sendTo[s.id]);
+  const targets = SERVICES.filter((s) => s.ai && isEnabled(s) && sendTo[s.id]);
   if (!text) { statusEl.textContent = 'Nejdřív napiš zadání.'; promptEl.focus(); return; }
   if (!targets.length) { statusEl.textContent = 'Vyber aspoň jednu AI.'; return; }
 
@@ -405,14 +445,17 @@ promptEl.addEventListener('keydown', (event) => {
 // --- Zkratky --------------------------------------------------------------
 
 function toggleService(index) {
-  const svc = SERVICES[index];
+  const orderedAi = settings.order
+    .map((id) => SERVICES.find((s) => s.id === id))
+    .filter((svc) => svc && isEnabled(svc));
+  const svc = orderedAi[index];
   if (!svc) return;
   onShowToggle(svc, !isShown(svc));
 }
 
 window.addEventListener('keydown', (event) => {
   if (!(event.ctrlKey || event.metaKey)) return;
-  const index = ['1', '2', '3', '4', '5'].indexOf(event.key);
+  const index = ['1', '2', '3', '4', '5', '6', '7', '8', '9'].indexOf(event.key);
   if (index >= 0) toggleService(index);
 });
 
