@@ -38,9 +38,11 @@ npm run dist:linux   # Linux: AppImage + .deb
 Ikona se před sestavením vygeneruje sama (`scripts/generate-icon.js`),
 takže v repozitáři žádný binární soubor není. Výsledek najdeš ve složce `dist/`. Windows instalátor je nejlepší
 sestavovat na Windows (na Linuxu by electron-builder potřeboval Wine),
-Linux balíčky zase na Linuxu. Případně použij přiložený GitHub Actions
-workflow (`.github/workflows/build.yml`) — po pushnutí do repozitáře
-sestaví obojí a nabídne ke stažení jako artifacts.
+Linux balíčky zase na Linuxu. Jednodušší je GitHub Actions workflow
+(`.github/workflows/build.yml`): při každém pushi do `main` sestaví
+Windows instalátor i Linux balíčky a nabídne je ke stažení jako
+artifacts u daného běhu v záložce Actions. Ručně ho jde spustit
+tamtéž přes Run workflow.
 
 ## Poznámky
 
