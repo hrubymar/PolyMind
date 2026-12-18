@@ -29,6 +29,23 @@ function loadState(key, defaults) {
 }
 
 const visible = loadState('visible', DEFAULT_VISIBLE);
+const lastUrls = loadState('lastUrls', {});
+// Domény, jejichž stránky si panel pamatuje pro příští spuštění.
+const SERVICE_HOSTS = {
+  grok: ['grok.com'], muse: ['muse.ai'], cursor: ['cursor.com'],
+  claude: ['claude.ai'], chatgpt: ['chatgpt.com'], kimi: ['kimi.ai', 'kimi.com'],
+  deepseek: ['deepseek.com'], gemini: ['gemini.google.com'],
+  copilot: ['copilot.microsoft.com'], github: ['github.com'],
+  azure: ['dev.azure.com', 'visualstudio.com'],
+};
+function isRememberedUrl(svc, url) {
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== 'https:') return false;
+    return (SERVICE_HOSTS[svc.id] || []).some(
+      (host) => parsed.hostname === host || parsed.hostname.endsWith(`.${host}`));
+  } catch { return false; }
+}
 const sendTo = loadState('sendTo', DEFAULT_SEND);
 let composerOpen = localStorage.getItem('composerOpen') === '1';
 
@@ -82,17 +99,26 @@ for (const svc of SERVICES) {
       <button data-act="forward" title="Vpřed">→</button>
       <button data-act="reload" title="Obnovit">⟳</button>
       <button data-act="home" title="Domů">⌂</button>
-      <button data-act="unmaximize" class="unmaximize" title="Zpět na panely (Esc)">⛶</button>
+      <button data-act="close" class="pane-close" title="Zavřít panel">✕</button>
     </div>`;
   const view = document.createElement('webview');
   view.id = `view-${svc.id}`;
-  view.setAttribute('src', svc.home);
+  view.setAttribute('src', isRememberedUrl(svc, lastUrls[svc.id]) ? lastUrls[svc.id] : svc.home);
   view.setAttribute('partition', `persist:${svc.id}`);
   view.setAttribute('allowpopups', '');
   pane.appendChild(view);
   panesEl.appendChild(pane);
   panes[svc.id] = pane;
   views[svc.id] = view;
+
+  const rememberUrl = (event) => {
+    if (event.url && isRememberedUrl(svc, event.url)) {
+      lastUrls[svc.id] = event.url;
+      localStorage.setItem('lastUrls', JSON.stringify(lastUrls));
+    }
+  };
+  view.addEventListener('did-navigate', rememberUrl);
+  view.addEventListener('did-navigate-in-page', rememberUrl);
 
   pane.querySelectorAll('[data-act]').forEach((btn) => {
     btn.addEventListener('click', () => {
@@ -101,35 +127,35 @@ for (const svc of SERVICES) {
       if (act === 'forward' && view.canGoForward()) view.goForward();
       if (act === 'reload') view.reload();
       if (act === 'home') view.loadURL(svc.home);
-      if (act === 'unmaximize') setMaximized(null);
+      if (act === 'close') closePane(svc);
     });
   });
 }
 
-let maximizedId = null;
-function setMaximized(id) {
-  maximizedId = id;
-  if (id) {
-    const svc = SERVICES.find((s) => s.id === id);
-    if (svc && !svc.ai && settings.devBehavior === 'full') {
-      fullService = null;
-    }
-    visible[id] = true;
-    hideUsageTooltip();
+// Dvojklik na pilulku: panel přes celou plochu panelů, stejně jako
+// GitHub/Azure v režimu „přes celou obrazovku“. Odškrtnutí pilulky
+// (nebo další dvojklik) vrátí původní panely.
+let lastFullExit = { id: null, at: 0 };
+let fullReturnVisible = true;
+function toggleFullService(svc) {
+  if (lastFullExit.id === svc.id && Date.now() - lastFullExit.at < 500) {
+    // První klik dvojkliku právě full režim ukončil; druhý ho nemá vracet.
+    lastFullExit = { id: null, at: 0 };
+    visible[svc.id] = fullReturnVisible;
+    applyVisible();
+    return;
   }
-  for (const svc of SERVICES) {
-    panes[svc.id].classList.toggle('maximized', svc.id === id);
-  }
-  document.body.classList.toggle('has-maximized', !!id);
+  if (fullService !== svc.id) fullReturnVisible = !!visible[svc.id];
+  fullService = fullService === svc.id ? null : svc.id;
+  hideUsageTooltip();
   applyVisible();
-  if (id) panes[id].classList.remove('hidden');
 }
-window.desktop?.onEscapeMaximized?.(() => {
-  if (maximizedId) setMaximized(null);
-});
-document.addEventListener('keydown', (event) => {
-  if (event.key === 'Escape' && maximizedId) setMaximized(null);
-});
+
+function closePane(svc) {
+  if (fullService === svc.id) fullService = null;
+  visible[svc.id] = false;
+  applyVisible();
+}
 
 function isShown(svc) {
   if (!isEnabled(svc)) return false;
@@ -163,7 +189,10 @@ function applyVisible() {
 }
 
 function onShowToggle(svc, checked) {
-  if (settings.devBehavior === 'full' && !svc.ai) {
+  if (fullService === svc.id && !checked) {
+    fullService = null;
+    lastFullExit = { id: svc.id, at: Date.now() };
+  } else if (settings.devBehavior === 'full' && !svc.ai) {
     // Přepínač přes celou obrazovku; odškrtnutí vrátí původní panely.
     fullService = checked ? svc.id : null;
     visible[svc.id] = false;
@@ -199,7 +228,7 @@ function makeToggle(container, svc, state, onChange, withUsage = false) {
     label.title = 'Kliknutím zobrazit/skrýt, dvojklikem přes celou obrazovku';
     label.addEventListener('dblclick', (event) => {
       event.preventDefault();
-      setMaximized(maximizedId === svc.id ? null : svc.id);
+      toggleFullService(svc);
     });
   }
   container.appendChild(label);
@@ -222,7 +251,7 @@ function renderToggles() {
   const separator = document.createElement('span');
   separator.className = 'toggle-separator';
   separator.setAttribute('aria-hidden', 'true');
-  separator.innerHTML = '<i></i><em>Dev</em>';
+  separator.innerHTML = '<i></i>';
   for (const svc of [...orderedAi, ...SERVICES.filter((s) => !s.ai)]) {
     if (!svc.ai && separator.parentNode !== showToggles) {
       showToggles.appendChild(separator);

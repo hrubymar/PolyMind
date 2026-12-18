@@ -32,10 +32,13 @@ weby běží v plnohodnotném Chromiu a přihlášení zůstává uložené
   danou platformu (Windows `.exe`, Linux `.deb` přes `pkexec`,
   AppImage přepíše sama sebe). Ruční kontrola i číslo verze jsou
   v Nastavení → Aktualizace.
-- Dvojklik na pilulku roztáhne panel přes celou obrazovku a překryje
-  vše ostatní; zpět dvojklikem, tlačítkem ⛶ v hlavičce panelu nebo Esc.
-  GitHub a Azure DevOps jsou v liště oddělené od AI částí „Dev“.
-  Nová konverzace a Nastavení jsou jen ikony.
+- Dvojklik na pilulku otevře panel přes celou obrazovku stejně jako
+  GitHub/Azure v režimu „přes celou obrazovku“; odškrtnutí pilulky
+  nebo další dvojklik vrátí původní panely. GitHub a Azure DevOps
+  jsou v liště oddělené čárou od AI. Nová konverzace a Nastavení
+  jsou jen ikony. Křížek vedle domečku v hlavičce panel zavře.
+- Každý panel si pamatuje poslední otevřenou stránku a při dalším
+  spuštění na ni naváže (domeček vrací na úvodní stránku služby).
 - Po najetí na pilulku AI (nebo název panelu) se ukáže bublina
   s procenty využití limitu a časem obnovení (Claude 5h/týden,
   ChatGPT/Codex 5h/týden, Cursor plán, Grok týdenní limit a dotazy;

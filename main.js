@@ -157,8 +157,6 @@ app.whenReady().then(() => {
       if (mod && ['1', '2', '3', '4', '5', '6', '7', '8', '9'].includes(input.key)) {
         event.preventDefault();
         win.webContents.send('toggle-service', Number(input.key) - 1);
-      } else if (input.key === 'Escape') {
-        win.webContents.send('escape-maximized');
       } else if (input.key === 'F5' || (mod && input.key.toLowerCase() === 'r')) {
         event.preventDefault();
         contents.reload();

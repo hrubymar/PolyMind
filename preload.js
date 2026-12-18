@@ -9,7 +9,5 @@ contextBridge.exposeInMainWorld('desktop', {
   openReleases: (url) => ipcRenderer.invoke('update:open-releases', url),
   usageTooltipShow: (payload) => ipcRenderer.send('usage-tooltip:show', payload),
   usageTooltipHide: () => ipcRenderer.send('usage-tooltip:hide'),
-  onEscapeMaximized: (callback) =>
-    ipcRenderer.on('escape-maximized', () => callback()),
   onUpdateStatus: (callback) => ipcRenderer.on('update:status', (_e, status) => callback(status)),
 });

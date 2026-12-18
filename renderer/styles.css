@@ -162,13 +162,7 @@ button:disabled { opacity: .55; cursor: default; transform: none; }
   width: 1px; height: 24px;
   background: linear-gradient(180deg, transparent, rgba(255,255,255,.35), transparent);
 }
-.toggle-separator em {
-  font-style: normal;
-  font-size: 10.5px;
-  font-weight: 700;
-  letter-spacing: .1em;
-  text-transform: uppercase;
-}
+.pane-head .pane-close:hover { background: rgba(248, 113, 113, .25); color: #fecaca; }
 
 /* --- Banner aktualizace --------------------------------------------------- */
 
@@ -321,13 +315,5 @@ webview { display: flex; width: 100%; height: 100%; min-height: 0; border: 0; ba
 .brand { margin-left: 7px; }
 
 
-/* Panel přes celou obrazovku (dvojklik na pilulku). */
-.pane.maximized {
-  position: fixed;
-  inset: 0;
-  z-index: 40;
-  background: #0b0e17;
-}
-.pane .unmaximize { display: none; }
-.pane.maximized .unmaximize { display: inline-block; }
+
 .pane-title { display: inline-flex; align-items: center; gap: 8px; }
