@@ -35,3 +35,30 @@ jobs:
             dist/*.AppImage
             dist/*.deb
           if-no-files-found: error
+
+  # Z hotových instalátorů vytvoří GitHub Release v<verze>,
+  # ze kterého si aplikace stahuje autoupdate.
+  release:
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - name: Vytvořit release, pokud ještě neexistuje
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          version=$(node -p "require('./package.json').version")
+          if gh release view "v$version" >/dev/null 2>&1; then
+            echo "Release v$version už existuje, přeskakuju."
+            exit 0
+          fi
+          gh release create "v$version" artifacts/* \
+            --title "MyAIClient $version" \
+            --notes "Automaticky sestaveno z commitu ${{ github.sha }}. Nainstalovaná aplikace si aktualizace stahuje sama z těchto releases."
