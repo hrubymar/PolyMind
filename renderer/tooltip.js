@@ -16,8 +16,7 @@ window.tooltipApi.onContent((payload) => {
   if (!payload.lines || payload.lines.length === 0) {
     const empty = document.createElement('div');
     empty.className = 'tip-empty';
-    empty.textContent = 'Využití se nepodařilo zjistit. Zkus v panelu otevřít ' +
-      'nastavení využití a najet sem znovu.';
+    empty.textContent = payload.emptyText || '';
     bubble.appendChild(empty);
     return;
   }
@@ -43,7 +42,7 @@ window.tooltipApi.onContent((payload) => {
     if (line.resetText) {
       const reset = document.createElement('div');
       reset.className = 'tip-reset';
-      reset.textContent = `Obnoví se ${line.resetText}`;
+      reset.textContent = line.resetText;
       row.appendChild(reset);
     }
     bubble.appendChild(row);

@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="cs">
+<html lang="en">
 <head>
   <meta charset="UTF-8">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self'; script-src 'self'">
@@ -14,9 +14,9 @@
     </div>
     <div id="show-toggles" role="group" aria-label="Zobrazené služby"></div>
     <span class="spacer"></span>
-    <span class="hint">Ctrl+1 až 9 přepíná AI panely</span>
+    <span class="hint" data-i18n="hint">Ctrl+1 to 9 switches AI panels</span>
     <button id="composer-toggle" class="icon-button" aria-pressed="false"
-      aria-label="Nová konverzace" title="Nová konverzace">
+      data-i18n-aria="newConversation" data-i18n-title="newConversation" aria-label="New conversation" title="New conversation">
       <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor"
         stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
         <path d="M21 11.5a8.5 8.5 0 0 1-8.5 8.5c-1.5 0-3-.4-4.2-1.1L3 20l1.1-5.3A8.5 8.5 0 1 1 21 11.5z"/>
@@ -24,7 +24,7 @@
       </svg>
     </button>
     <button id="settings-toggle" class="icon-button" aria-pressed="false"
-      aria-label="Nastavení" title="Nastavení">
+      data-i18n-aria="settings" data-i18n-title="settings" aria-label="Settings" title="Settings">
       <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor"
         stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
         <circle cx="12" cy="12" r="3.2"/>
@@ -35,48 +35,58 @@
 
   <section id="update-banner" hidden>
     <span id="update-text" role="status"></span>
-    <button id="update-action">Stáhnout a nainstalovat</button>
-    <button id="update-dismiss" title="Skrýt do příští kontroly">✕</button>
+    <button id="update-action" data-i18n="downloadInstall">Download and install</button>
+    <button id="update-dismiss" data-i18n-title="hideUntilNextCheck" title="Hide until next check">✕</button>
   </section>
 
   <section id="settings" hidden>
     <div class="settings-group">
-      <h3>AI klienti — pořadí a zobrazení ve volbách</h3>
+      <h3 data-i18n="aiClientsOrder">AI clients — order and visibility in choices</h3>
       <div id="order-list"></div>
     </div>
     <div class="settings-group">
-      <h3>GitHub a Azure DevOps</h3>
-      <label class="radio"><input type="radio" name="dev-behavior" value="panel"> Část obrazovky (panel jako teď)</label>
-      <label class="radio"><input type="radio" name="dev-behavior" value="full"> Přes celou obrazovku (přepínač)</label>
+      <h3 data-i18n="devBehavior">GitHub and Azure DevOps</h3>
+      <label class="radio"><input type="radio" name="dev-behavior" value="panel"> <span data-i18n="devPanel">Part of the screen (panel)</span></label>
+      <label class="radio"><input type="radio" name="dev-behavior" value="full"> <span data-i18n="devFull">Full screen (toggle)</span></label>
     </div>
     <div class="settings-group">
-      <h3>Rozdělení obrazovky</h3>
-      <label class="radio"><input type="radio" name="layout" value="columns"> Sloupce</label>
-      <label class="radio"><input type="radio" name="layout" value="rows"> Řádky</label>
-      <label class="radio"><input type="radio" name="layout" value="grid"> Čtverce (mřížka)</label>
+      <h3 data-i18n="layout">Screen split</h3>
+      <label class="radio"><input type="radio" name="layout" value="columns"> <span data-i18n="columns">Columns</span></label>
+      <label class="radio"><input type="radio" name="layout" value="rows"> <span data-i18n="rows">Rows</span></label>
+      <label class="radio"><input type="radio" name="layout" value="grid"> <span data-i18n="grid">Squares (grid)</span></label>
     </div>
     <div class="settings-group">
-      <h3>Aktualizace</h3>
-      <div class="update-row">Verze <span id="app-version">…</span></div>
+      <h3 data-i18n="pillBehavior">Pill behavior</h3>
+      <label class="radio"><input type="radio" name="pill-behavior" value="toggle"> <span data-i18n="pillToggle">MyAIClient (multiple panels)</span></label>
+      <label class="radio"><input type="radio" name="pill-behavior" value="tabs"> <span data-i18n="pillTabs">Tabs (one panel)</span></label>
+    </div>
+    <div class="settings-group">
+      <h3 data-i18n="language">Language</h3>
+      <select id="language-select"></select>
+    </div>
+    <div class="settings-group">
+      <h3 data-i18n="updates">Updates</h3>
+      <div class="update-row"><span data-i18n="version">Version</span> <span id="app-version">…</span></div>
       <div class="update-row">
-        <button id="update-check">Zkontrolovat aktualizace</button>
+        <button id="update-check" data-i18n="checkUpdates">Check for updates</button>
       </div>
-      <div class="update-row" id="update-status">Aplikace sama kontroluje nové verze na GitHubu.</div>
+      <div class="update-row" id="update-status" data-i18n="updatesAuto">The app checks GitHub for new versions itself.</div>
     </div>
   </section>
 
   <main id="panes"></main>
 
   <section id="composer" hidden>
-    <textarea id="prompt" rows="4" placeholder="Napiš zadání… odešle se jako nová konverzace do vybraných AI. (Ctrl+Enter odešle)"></textarea>
+    <textarea id="prompt" rows="4" data-i18n-placeholder="promptPlaceholder" placeholder="Write your prompt…"></textarea>
     <div id="composer-row">
-      <span class="toolbar-label">Odeslat do:</span>
+      <span class="toolbar-label" data-i18n="sendTo">Send to:</span>
       <div id="send-toggles" role="group" aria-label="AI pro odeslání"></div>
-      <button id="send">Odeslat</button>
+      <button id="send" data-i18n="send">Send</button>
       <span id="status" role="status"></span>
     </div>
   </section>
 
+  <script src="i18n.js"></script>
   <script src="renderer.js"></script>
 </body>
 </html>

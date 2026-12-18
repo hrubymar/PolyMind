@@ -15,7 +15,11 @@ weby běží v plnohodnotném Chromiu a přihlášení zůstává uložené
   do kterých AI se má zadání odeslat, a tlačítko Odeslat (nebo Ctrl+Enter)
   ho pošle do všech vybraných AI jako novou konverzaci a rovnou odešle
   k vyřešení. Stav odeslání se vypíše pod polem.
-- Nastavení (⚙): pořadí AI klientů (šipky nahoru/dolů) a u každé AI
+- Nastavení (⚙): chování pilulek — MyAIClient (více panelů vedle sebe)
+  nebo taby (vždy jen jeden panel); jazyk rozhraní (automaticky podle
+  systému, výchozí angličtina; překlady do 16 jazyků včetně češtiny,
+  arabština a urdština včetně RTL); pořadí AI klientů (šipky
+  nahoru/dolů) a u každé AI
   zaškrtávátko, jestli se vůbec má nabízet ve volbách nahoře a v nové
   konverzaci; dále chování
   GitHubu a Azure DevOps — panel jako část obrazovky, nebo přepínač

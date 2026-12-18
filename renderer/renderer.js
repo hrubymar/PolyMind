@@ -55,6 +55,8 @@ const settings = loadState('settings', {
   enabled: {}, // id -> false znamená: AI se vůbec nenabízí ve volbách
   devBehavior: 'panel', // 'panel' = část obrazovky, 'full' = přes celou obrazovku
   layout: 'columns', // 'columns' | 'rows' | 'grid'
+  pillBehavior: 'toggle', // 'toggle' = více panelů, 'tabs' = jeden panel jako tab
+  language: 'auto', // 'auto' = podle systému, jinak kód z i18n.js
 });
 // Migrace pořadí: uložené pořadí zachovat, nové AI přidat na konec.
 const savedOrder = Array.isArray(settings.order)
@@ -63,6 +65,15 @@ settings.order = [...savedOrder, ...AI_IDS.filter((id) => !savedOrder.includes(i
 if (!settings.enabled || typeof settings.enabled !== 'object') settings.enabled = {};
 for (const id of AI_IDS) {
   if (settings.enabled[id] === undefined) settings.enabled[id] = true;
+}
+
+if (!['toggle', 'tabs'].includes(settings.pillBehavior)) settings.pillBehavior = 'toggle';
+setLocale(settings.language === 'auto' ? detectLocale() : settings.language);
+applyI18n();
+if (settings.pillBehavior === 'tabs') {
+  const first = SERVICES.find((svc) => visible[svc.id] && isEnabled(svc)) ||
+    SERVICES.find((svc) => svc.ai && isEnabled(svc));
+  for (const svc of SERVICES) visible[svc.id] = !!first && svc.id === first.id;
 }
 
 function isEnabled(svc) {
@@ -95,11 +106,11 @@ for (const svc of SERVICES) {
         <strong>${svc.name}</strong>
       </span>
       <span class="spacer"></span>
-      <button data-act="back" title="Zpět">←</button>
-      <button data-act="forward" title="Vpřed">→</button>
-      <button data-act="reload" title="Obnovit">⟳</button>
-      <button data-act="home" title="Domů">⌂</button>
-      <button data-act="close" class="pane-close" title="Zavřít panel">✕</button>
+      <button data-act="back" title="${t('back')}">←</button>
+      <button data-act="forward" title="${t('forward')}">→</button>
+      <button data-act="reload" title="${t('reload')}">⟳</button>
+      <button data-act="home" title="${t('home')}">⌂</button>
+      <button data-act="close" class="pane-close" title="${t('closePanel')}">✕</button>
     </div>`;
   const view = document.createElement('webview');
   view.id = `view-${svc.id}`;
@@ -154,6 +165,11 @@ function toggleFullService(svc) {
 function closePane(svc) {
   if (fullService === svc.id) fullService = null;
   visible[svc.id] = false;
+  if (settings.pillBehavior === 'tabs' &&
+      !SERVICES.some((other) => visible[other.id])) {
+    const next = SERVICES.find((other) => other.id !== svc.id && isEnabled(other));
+    if (next) visible[next.id] = true;
+  }
   applyVisible();
 }
 
@@ -189,7 +205,11 @@ function applyVisible() {
 }
 
 function onShowToggle(svc, checked) {
-  if (fullService === svc.id && !checked) {
+  if (settings.pillBehavior === 'tabs') {
+    // Taby: vždy jen jeden panel; klik na aktivní ho nezavře.
+    fullService = null;
+    for (const other of SERVICES) visible[other.id] = other.id === svc.id;
+  } else if (fullService === svc.id && !checked) {
     fullService = null;
     lastFullExit = { id: svc.id, at: Date.now() };
   } else if (settings.devBehavior === 'full' && !svc.ai) {
@@ -225,7 +245,7 @@ function makeToggle(container, svc, state, onChange, withUsage = false) {
   label.append(box, dot, name);
   if (withUsage) {
     if (svc.ai) attachUsageHover(label, svc);
-    label.title = 'Kliknutím zobrazit/skrýt, dvojklikem přes celou obrazovku';
+    label.title = t('pillTitle');
     label.addEventListener('dblclick', (event) => {
       event.preventDefault();
       toggleFullService(svc);
@@ -287,7 +307,7 @@ function renderOrder() {
     const enabledBox = document.createElement('input');
     enabledBox.type = 'checkbox';
     enabledBox.checked = settings.enabled[id] !== false;
-    enabledBox.title = 'Zobrazovat ve volbách (nahoře a v nové konverzaci)';
+    enabledBox.title = t('showInChoices');
     enabledBox.addEventListener('change', () => {
       settings.enabled[id] = enabledBox.checked;
       if (!enabledBox.checked) visible[id] = false;
@@ -301,11 +321,11 @@ function renderOrder() {
     name.textContent = `${index + 1}. ${svc.name}`;
     const up = document.createElement('button');
     up.textContent = '↑';
-    up.title = 'Posunout výš';
+    up.title = t('moveUp');
     up.disabled = index === 0;
     const down = document.createElement('button');
     down.textContent = '↓';
-    down.title = 'Posunout níž';
+    down.title = t('moveDown');
     down.disabled = index === settings.order.length - 1;
     const move = (delta) => {
       const other = index + delta;
@@ -349,6 +369,50 @@ document.querySelectorAll('input[name="layout"]').forEach((radio) => {
     saveSettings();
     applyVisible();
   });
+});
+
+document.querySelectorAll('input[name="pill-behavior"]').forEach((radio) => {
+  radio.checked = radio.value === settings.pillBehavior;
+  radio.addEventListener('change', () => {
+    settings.pillBehavior = radio.value;
+    if (settings.pillBehavior === 'tabs') {
+      // Nechat jen první zobrazený panel (nebo první povolenou AI).
+      const current = SERVICES.find((svc) => isShown(svc)) ||
+        SERVICES.find((svc) => svc.ai && isEnabled(svc));
+      fullService = null;
+      for (const svc of SERVICES) visible[svc.id] = !!current && svc.id === current.id;
+    }
+    saveSettings();
+    applyVisible();
+  });
+});
+
+const languageSelect = document.getElementById('language-select');
+function renderLanguageOptions() {
+  languageSelect.innerHTML = '';
+  const auto = document.createElement('option');
+  auto.value = 'auto';
+  auto.textContent = t('languageAuto');
+  languageSelect.appendChild(auto);
+  for (const [code, dict] of Object.entries(LOCALES)) {
+    const option = document.createElement('option');
+    option.value = code;
+    option.textContent = dict.name;
+    languageSelect.appendChild(option);
+  }
+  languageSelect.value = settings.language;
+}
+renderLanguageOptions();
+languageSelect.addEventListener('change', () => {
+  settings.language = languageSelect.value;
+  saveSettings();
+  setLocale(settings.language === 'auto' ? detectLocale() : settings.language);
+  applyI18n();
+  renderLanguageOptions();
+  renderOrder();
+  renderToggles();
+  applyVisible();
+  if (updateState) renderUpdate(updateState);
 });
 
 // --- Composer -------------------------------------------------------------
@@ -400,7 +464,7 @@ function buildInjectScript(text) {
 
     let input = null;
     for (let i = 0; i < 60 && !input; i++) { input = findInput(); if (!input) await sleep(250); }
-    if (!input) return { ok: false, detail: 'nenašla jsem vstupní pole (přihlášení?)' };
+    if (!input) return { ok: false, detail: ${JSON.stringify(t('noInput'))} };
 
     input.focus();
     await sleep(150);
@@ -421,7 +485,7 @@ function buildInjectScript(text) {
 
     const valueNow = () => (input.value !== undefined ? input.value : input.textContent || '');
     if (!valueNow().includes(TEXT.slice(0, 20))) {
-      return { ok: false, detail: 'text se nepodařilo vložit do pole' };
+      return { ok: false, detail: ${JSON.stringify(t('insertFailed'))} };
     }
 
     const inputRect = input.getBoundingClientRect();
@@ -462,10 +526,10 @@ function buildInjectScript(text) {
     for (let i = 0; i < 20; i++) {
       await sleep(300);
       if (!valueNow().includes(TEXT.slice(0, 20)) || location.href !== urlBefore) {
-        return { ok: true, detail: 'odesláno' };
+        return { ok: true, detail: ${JSON.stringify(t('sent'))} };
       }
     }
-    return { ok: true, detail: 'odesláno (neověřeno)' };
+    return { ok: true, detail: ${JSON.stringify(t('sentUnverified'))} };
   })()`;
 }
 
@@ -491,7 +555,7 @@ async function sendToService(svc, text) {
   const result = await Promise.race([
     view.executeJavaScript(buildInjectScript(text)),
     new Promise((resolve) => setTimeout(
-      () => resolve({ ok: false, detail: 'vypršel časový limit' }), 30000)),
+      () => resolve({ ok: false, detail: t('timeout') }), 30000)),
   ]);
   return result;
 }
@@ -499,8 +563,8 @@ async function sendToService(svc, text) {
 async function sendPrompt() {
   const text = promptEl.value.trim();
   const targets = SERVICES.filter((s) => s.ai && isEnabled(s) && sendTo[s.id]);
-  if (!text) { statusEl.textContent = 'Nejdřív napiš zadání.'; promptEl.focus(); return; }
-  if (!targets.length) { statusEl.textContent = 'Vyber aspoň jednu AI.'; return; }
+  if (!text) { statusEl.textContent = t('writePromptFirst'); promptEl.focus(); return; }
+  if (!targets.length) { statusEl.textContent = t('pickAi'); return; }
 
   // Cílové AI musí být vidět, ať je vidět, co se v nich děje.
   fullService = null;
@@ -508,7 +572,7 @@ async function sendPrompt() {
   applyVisible();
 
   sendBtn.disabled = true;
-  statusEl.textContent = `Odesílám do: ${targets.map((s) => s.name).join(', ')}…`;
+  statusEl.textContent = t('sendingTo', { names: targets.map((s) => s.name).join(', ') });
   const results = await Promise.all(targets.map(async (svc) => {
     try {
       const r = await sendToService(svc, text);
@@ -562,8 +626,10 @@ window.desktop?.onToggleService(toggleService);
 function fmtPercent(value) {
   if (!Number.isFinite(value)) return '– %';
   const v = Math.max(0, Math.min(100, value));
-  if (v > 0 && v < 10 && v % 1 !== 0) return `${v.toFixed(1).replace('.', ',')} %`;
-  return `${Math.round(v)} %`;
+  const formatted = new Intl.NumberFormat(currentLocale, {
+    maximumFractionDigits: v > 0 && v < 10 ? 1 : 0,
+  }).format(v);
+  return `${formatted} %`;
 }
 
 function fmtReset(reset) {
@@ -571,7 +637,7 @@ function fmtReset(reset) {
   if (typeof reset === 'string' && !/^\d{4}-\d{2}-\d{2}/.test(reset)) return reset;
   const date = new Date(reset);
   if (Number.isNaN(date.getTime())) return null;
-  return new Intl.DateTimeFormat('cs-CZ', {
+  return new Intl.DateTimeFormat(currentLocale, {
     weekday: 'short', day: 'numeric', month: 'numeric',
     hour: '2-digit', minute: '2-digit',
   }).format(date);
@@ -598,7 +664,7 @@ function renderUsageTooltip() {
     label: line.label,
     percent: line.percent,
     percentText: fmtPercent(line.percent),
-    resetText: fmtReset(line.reset),
+    resetText: line.reset ? t('resetsAt', { time: fmtReset(line.reset) }) : null,
   }));
   const rect = tooltipAnchor.getBoundingClientRect();
   const height = 84 + (lines.length
@@ -611,6 +677,7 @@ function renderUsageTooltip() {
     color: svc.color,
     lines,
     note: usage?.note || null,
+    emptyText: t('usageUnknown'),
     x: rect.left - 10,
     y: rect.bottom + 2,
     height,
@@ -664,9 +731,9 @@ function buildUsageScript(svc) {
           };
           const lines = [];
           const five = pct(u.five_hour), week = pct(u.seven_day);
-          if (five !== null) lines.push({ label: '5hodinové okno', percent: five,
+          if (five !== null) lines.push({ label: ${JSON.stringify(t('fiveHour'))}, percent: five,
             reset: u.five_hour.resets_at || null });
-          if (week !== null) lines.push({ label: 'Týdenní limit', percent: week,
+          if (week !== null) lines.push({ label: ${JSON.stringify(t('weeklyLimit'))}, percent: week,
             reset: u.seven_day.resets_at || null });
           if (lines.length) return { lines };
         }
@@ -689,9 +756,9 @@ function buildUsageScript(svc) {
                   reset: w.reset_at ? w.reset_at * 1000 : null });
               }
             };
-            win(u.rate_limit && u.rate_limit.primary_window, '5hodinové okno');
-            win(u.rate_limit && u.rate_limit.secondary_window, 'Týdenní limit');
-            if (lines.length) return { lines, note: 'Limity ChatGPT / Codex' };
+            win(u.rate_limit && u.rate_limit.primary_window, ${JSON.stringify(t('fiveHour'))});
+            win(u.rate_limit && u.rate_limit.secondary_window, ${JSON.stringify(t('weeklyLimit'))});
+            if (lines.length) return { lines, note: ${JSON.stringify(t('chatgptNote'))} };
           }
         }
       }`,
@@ -705,17 +772,17 @@ function buildUsageScript(svc) {
           const reset = u.billingCycleEnd || (plan && plan.billingCycleEnd) || null;
           const lines = [];
           if (plan && Number.isFinite(plan.totalPercentUsed)) {
-            lines.push({ label: 'Plán celkem', percent: plan.totalPercentUsed, reset });
+            lines.push({ label: ${JSON.stringify(t('planTotal'))}, percent: plan.totalPercentUsed, reset });
             if (Number.isFinite(plan.autoPercentUsed)) {
-              lines.push({ label: 'Cursor modely', percent: plan.autoPercentUsed, reset });
+              lines.push({ label: ${JSON.stringify(t('cursorModels'))}, percent: plan.autoPercentUsed, reset });
             }
             if (Number.isFinite(plan.apiPercentUsed)) {
-              lines.push({ label: 'Ostatní modely', percent: plan.apiPercentUsed, reset });
+              lines.push({ label: ${JSON.stringify(t('otherModels'))}, percent: plan.apiPercentUsed, reset });
             }
-            return { lines, note: 'Fakturační období' };
+            return { lines, note: ${JSON.stringify(t('billingPeriod'))} };
           }
           if (overall && overall.limit > 0) {
-            return { lines: [{ label: 'Plán celkem',
+            return { lines: [{ label: ${JSON.stringify(t('planTotal'))},
               percent: (overall.used / overall.limit) * 100, reset }] };
           }
         }
@@ -795,7 +862,7 @@ function buildUsageScript(svc) {
                   }
                 }
                 if (Number.isFinite(percent)) {
-                  lines.push({ label: 'Týdenní limit', percent, reset });
+                  lines.push({ label: ${JSON.stringify(t('weeklyLimit'))}, percent, reset });
                 }
               }
             }
@@ -814,8 +881,10 @@ function buildUsageScript(svc) {
             if (u.totalQueries > 0 && Number.isFinite(u.remainingQueries)) {
               const hours = u.windowSizeSeconds ? Math.round(u.windowSizeSeconds / 3600) : null;
               lines.push({
-                label: 'Dotazy' + (hours ? ' (' + hours + 'h okno)' : '') +
-                  ' — zbývá ' + u.remainingQueries + '/' + u.totalQueries,
+                label: ${JSON.stringify(t('queries'))} +
+                  (hours ? ' (' + ${JSON.stringify(t('hourWindow', { hours: '__H__' }))}.replace('__H__', hours) + ')' : '') +
+                  ' — ' + ${JSON.stringify(t('remaining'))} + ' ' +
+                  u.remainingQueries + '/' + u.totalQueries,
                 percent: ((u.totalQueries - u.remainingQueries) / u.totalQueries) * 100,
                 reset: null,
               });
@@ -843,9 +912,9 @@ function buildUsageScript(svc) {
         if (!(percent >= 0 && percent <= 100)) continue;
         const resetMatch = text.match(/obnoví\\s+(?:se\\s+)?([^\\n]{0,42})/i) ||
           text.match(/resets?\\s+(?:at\\s+|on\\s+)?([^\\n]{0,42})/i);
-        return { lines: [{ label: 'Využití limitu', percent,
+        return { lines: [{ label: ${JSON.stringify(t('usageLimit'))}, percent,
           reset: resetMatch ? resetMatch[1].trim().replace(/\\.$/, '') : null }],
-          note: 'Podle stránky služby' };
+          note: ${JSON.stringify(t('accordingToPage'))} };
       }
     } catch (e) { /* nic */ }
     return null;
@@ -904,22 +973,44 @@ window.desktop?.getVersion().then((v) => {
   document.getElementById('app-version').textContent = v;
 }).catch(() => {});
 
+function formatUpdateMessage(status) {
+  const key = {
+    checking: 'updateChecking',
+    'no-release': 'updateNoRelease',
+    'check-failed': 'updateCheckFailed',
+    'invalid-version': 'updateInvalidVersion',
+    'up-to-date': 'updateUpToDate',
+    'available-manual': 'updateNoInstaller',
+    available: 'updateAvailable',
+    downloading: 'updateDownloading',
+    installing: status.params?.password
+      ? 'updateInstallingPassword' : 'updateStartingInstaller',
+    'ready-restart': 'updateInstalledRestart',
+    'manual-finish': 'updateManualFinish',
+    'manual-platform': 'updateManualPlatform',
+    error: 'updateFailed',
+  }[status.phase];
+  return key ? t(key, status.params || {}) : (status.message || '');
+}
+
 function renderUpdate(status) {
   updateState = status;
-  updateStatusEl.textContent = status.message || '';
+  updateStatusEl.textContent = formatUpdateMessage(status);
   const actionable = ['available', 'available-manual', 'downloading',
-    'installing', 'ready-restart'].includes(status.phase);
+    'installing', 'ready-restart', 'manual-finish',
+    'manual-platform'].includes(status.phase);
   const dismissed = status.phase === 'available' &&
     updateDismissedFor === status.latest;
   updateBanner.hidden = !actionable || dismissed;
-  updateText.textContent = status.message || '';
+  updateText.textContent = formatUpdateMessage(status);
   updateAction.hidden = status.phase === 'downloading' ||
     status.phase === 'installing';
   updateAction.disabled = false;
   updateAction.textContent =
-    status.phase === 'ready-restart' ? 'Restartovat teď' :
-    status.phase === 'available-manual' ? 'Otevřít stránku verzí' :
-    'Stáhnout a nainstalovat';
+    status.phase === 'ready-restart' ? t('restartNow') :
+    ['available-manual', 'manual-finish', 'manual-platform']
+      .includes(status.phase) ? t('openReleasesPage') :
+    t('downloadInstall');
   updateCheckBtn.disabled = status.phase === 'checking' ||
     status.phase === 'downloading' || status.phase === 'installing';
 }
@@ -936,7 +1027,8 @@ updateAction.addEventListener('click', async () => {
   if (!updateState) return;
   if (updateState.phase === 'ready-restart') {
     window.desktop?.restartForUpdate();
-  } else if (updateState.phase === 'available-manual') {
+  } else if (['available-manual', 'manual-finish', 'manual-platform']
+    .includes(updateState.phase)) {
     window.desktop?.openReleases(updateState.releaseUrl);
   } else {
     updateAction.disabled = true;

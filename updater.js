@@ -74,7 +74,7 @@ function createUpdater(deps) {
 
   async function check() {
     if (busy) return { ...state };
-    emit({ phase: 'checking', message: 'Kontroluju aktualizace…' });
+    emit({ phase: 'checking', params: {} });
     let release;
     try {
       const res = await fetchImpl(LATEST_RELEASE_API, {
@@ -84,29 +84,26 @@ function createUpdater(deps) {
         },
       });
       if (res.status === 404) {
-        return emit({
-          phase: 'no-release',
-          message: 'Na GitHubu zatím není žádná verze (release) ke stažení.',
-        });
+        return emit({ phase: 'no-release', params: {} });
       }
       if (!res.ok) throw new Error(`GitHub API odpovědělo ${res.status}`);
       release = await res.json();
     } catch (err) {
       return emit({
-        phase: 'error',
-        message: `Aktualizace se nepodařilo zkontrolovat: ${err.message || err}`,
+        phase: 'check-failed',
+        params: { error: String(err.message || err) },
       });
     }
 
     const latest = String(release.tag_name || '').replace(/^v/i, '');
     if (!parseVersion(latest)) {
-      return emit({ phase: 'error', message: 'Poslední verze na GitHubu nemá platné číslo.' });
+      return emit({ phase: 'invalid-version', params: {} });
     }
     if (compareVersions(latest, app.getVersion()) <= 0) {
       return emit({
         phase: 'up-to-date',
         latest,
-        message: `Máš poslední verzi ${app.getVersion()}.`,
+        params: { version: app.getVersion() },
       });
     }
 
@@ -117,7 +114,7 @@ function createUpdater(deps) {
         phase: 'available-manual',
         latest,
         releaseUrl: release.html_url || RELEASES_PAGE,
-        message: `Je dostupná verze ${latest}, ale pro tuhle platformu u ní není instalátor.`,
+        params: { latest },
       });
     }
     return emit({
@@ -128,7 +125,7 @@ function createUpdater(deps) {
       assetUrl: asset.browser_download_url,
       assetDigest: asset.digest || null,
       releaseUrl: release.html_url || RELEASES_PAGE,
-      message: `Je dostupná nová verze ${latest} (máš ${app.getVersion()}).`,
+      params: { latest, version: app.getVersion() },
     });
   }
 
@@ -152,7 +149,7 @@ function createUpdater(deps) {
         if (percent !== lastPercent) {
           lastPercent = percent;
           emit({ phase: 'downloading', percent,
-            message: `Stahuju verzi ${state.latest}… ${percent} %` });
+            params: { latest: state.latest, percent } });
         }
       }
     } finally {
@@ -189,12 +186,11 @@ function createUpdater(deps) {
       const dir = app.getPath('temp');
       const dest = path.join(dir, state.assetName);
       emit({ phase: 'downloading', percent: 0,
-        message: `Stahuju verzi ${state.latest}…` });
+        params: { latest: state.latest, percent: 0 } });
       await download(state.assetUrl, dest, state.assetDigest);
 
       if (process.platform === 'win32') {
-        emit({ phase: 'installing',
-          message: 'Spouštím instalátor, aplikace se ukončí…' });
+        emit({ phase: 'installing', params: {} });
         const child = spawn(dest, [], { detached: true, stdio: 'ignore' });
         child.unref();
         setTimeout(() => app.quit(), 800);
@@ -207,32 +203,28 @@ function createUpdater(deps) {
         fs.copyFileSync(dest, staged);
         fs.chmodSync(staged, 0o755);
         fs.renameSync(staged, target);
-        emit({ phase: 'ready-restart',
-          message: `Verze ${state.latest} je nainstalovaná. Restartuj aplikaci.` });
+        emit({ phase: 'ready-restart', params: { latest: state.latest } });
         return { ...state };
       }
 
       if (process.platform === 'linux' && kind === 'deb') {
-        emit({ phase: 'installing',
-          message: 'Instaluju… potvrď prosím heslo správce.' });
+        emit({ phase: 'installing', params: { password: true } });
         const code = await run('pkexec',
           ['apt-get', 'install', '-y', dest]);
         if (code === 0) {
           return emit({ phase: 'ready-restart',
-            message: `Verze ${state.latest} je nainstalovaná. Restartuj aplikaci.` });
+            params: { latest: state.latest } });
         }
         // Bez pkexec (nebo zrušené heslo) otevři balíček v grafickém instalátoru.
         await shell.openPath(dest);
-        return emit({ phase: 'install-manual',
-          message: 'Automatická instalace neprošla, otevřela jsem stažený balíček — dokonči instalaci v něm a pak aplikaci restartuj.' });
+        return emit({ phase: 'manual-finish', params: {} });
       }
 
       await shell.openExternal(state.releaseUrl || RELEASES_PAGE);
-      return emit({ phase: 'install-manual',
-        message: 'Pro tuhle platformu instalaci dokonči ručně ze stránky verzí.' });
+      return emit({ phase: 'manual-platform', params: {} });
     } catch (err) {
       return emit({ phase: 'error',
-        message: `Aktualizace selhala: ${err.message || err}` });
+        params: { error: String(err.message || err) } });
     } finally {
       busy = false;
     }
