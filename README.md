@@ -14,7 +14,10 @@ weby běží v plnohodnotném Chromiu a přihlášení zůstává uložené
 - Tlačítko „Nová konverzace“ zobrazí textové pole: pod ním zaškrtneš,
   do kterých AI se má zadání odeslat, a tlačítko Odeslat (nebo Ctrl+Enter)
   ho pošle do všech vybraných AI jako novou konverzaci a rovnou odešle
-  k vyřešení. Stav odeslání se vypíše pod polem.
+  k vyřešení. Stav odeslání se vypíše pod polem. Grok a Claude
+  dostanou prompt předvyplněný přes ?q=, odeslání se zkouší
+  důvěryhodným klikem na odesílací tlačítko, pak Enterem
+  a Ctrl+Enterem; u Muse se nejdřív otevře nový postranní chat.
 - Nastavení (⚙): chování pilulek — MyAIClient (více panelů vedle sebe)
   nebo taby (vždy jen jeden panel); jazyk rozhraní (automaticky podle
   systému, výchozí angličtina; překlady do 16 jazyků včetně češtiny,

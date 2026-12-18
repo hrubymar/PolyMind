@@ -435,11 +435,13 @@ composerToggle.addEventListener('click', () => {
   applyComposer();
 });
 
-// Skript, který se spustí uvnitř stránky AI: najde vstupní pole, vloží text
-// a odešle (tlačítkem, jinak Enterem). Vrací { ok, detail }.
-function buildInjectScript(text) {
+// Skript, který se spustí uvnitř stránky AI: najde vstupní pole a vloží
+// text (nebo použije předvyplněný z ?q=). Vrací { ok, detail, button }
+// kde button jsou souřadnice odesílacího tlačítka pro důvěryhodný klik.
+function buildInjectScript(text, serviceId) {
   return `(async () => {
     const TEXT = ${JSON.stringify(text)};
+    const SERVICE = ${JSON.stringify(serviceId || '')};
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     const visibleEl = (el) => {
       const r = el.getBoundingClientRect();
@@ -448,88 +450,112 @@ function buildInjectScript(text) {
     };
     const findInput = () => {
       const candidates = [...document.querySelectorAll(
-        'textarea, [contenteditable="true"], div[role="textbox"]')].filter(visibleEl);
+        'textarea, [contenteditable], div[role="textbox"], input[type="text"]')]
+        .filter((el) => el.getAttribute('contenteditable') !== 'false')
+        .filter(visibleEl);
       const scored = candidates.map((el) => {
         const hint = ((el.getAttribute('placeholder') || '') + ' ' +
-          (el.getAttribute('aria-label') || '')).toLowerCase();
+          (el.getAttribute('aria-label') || '') + ' ' +
+          (el.getAttribute('data-placeholder') || '')).toLowerCase();
         if (/search|hledat|e-?mail|password|heslo/.test(hint)) return { el, score: -1 };
         const r = el.getBoundingClientRect();
         let score = r.width;
-        if (/ask|message|prompt|zpráv|napiš|chat|agent|task|úkol/.test(hint)) score += 10000;
+        if (/ask|message|prompt|zpráv|napiš|chat|agent|task|úkol|anything|cokoliv|copilot/.test(hint)) score += 10000;
         if (el.tagName === 'TEXTAREA') score += 1000;
         return { el, score };
       }).filter((c) => c.score >= 0).sort((a, b) => b.score - a.score);
       return scored.length ? scored[0].el : null;
     };
+    const valueOf = (el) => (el.value !== undefined ? el.value : el.textContent || '');
+
+    // Muse: nejdřív otevřít nový postranní chat, ať zadání nejde
+    // do hlavního vlákna.
+    if (SERVICE === 'muse') {
+      for (let i = 0; i < 20; i++) {
+        const btn = [...document.querySelectorAll('button, a, [role="button"]')]
+          .find((b) => {
+            const label = ((b.getAttribute('aria-label') || '') + ' ' +
+              (b.title || '') + ' ' + (b.textContent || '')).toLowerCase();
+            return /new (side )?chat|nový (postranní )?chat|postranní chat|side chat|new conversation|nová konverzace/.test(label);
+          });
+        if (btn) { btn.click(); await sleep(1200); break; }
+        await sleep(300);
+      }
+    }
 
     let input = null;
     for (let i = 0; i < 60 && !input; i++) { input = findInput(); if (!input) await sleep(250); }
     if (!input) return { ok: false, detail: ${JSON.stringify(t('noInput'))} };
 
     input.focus();
-    await sleep(150);
-    if (input.tagName === 'TEXTAREA' || input.tagName === 'INPUT') {
-      const proto = input.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
-      const setter = Object.getOwnPropertyDescriptor(proto, 'value').set;
-      setter.call(input, TEXT);
-      input.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: TEXT }));
-      input.dispatchEvent(new Event('change', { bubbles: true }));
-    } else {
-      document.execCommand('selectAll', false, null);
-      if (!document.execCommand('insertText', false, TEXT)) {
-        input.textContent = TEXT;
+    await sleep(200);
+    // Předvyplněno z ?q= (Grok, Claude): text už v poli je, nepřepisovat.
+    if (!valueOf(input).includes(TEXT.slice(0, 20))) {
+      if (input.tagName === 'TEXTAREA' || input.tagName === 'INPUT') {
+        const proto = input.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+        const setter = Object.getOwnPropertyDescriptor(proto, 'value').set;
+        setter.call(input, TEXT);
         input.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: TEXT }));
+        input.dispatchEvent(new Event('change', { bubbles: true }));
+      } else {
+        document.execCommand('selectAll', false, null);
+        if (!document.execCommand('insertText', false, TEXT)) {
+          input.textContent = TEXT;
+          input.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: TEXT }));
+        }
       }
     }
-    await sleep(400);
-
-    const valueNow = () => (input.value !== undefined ? input.value : input.textContent || '');
-    if (!valueNow().includes(TEXT.slice(0, 20))) {
+    await sleep(500);
+    if (!valueOf(input).includes(TEXT.slice(0, 20))) {
       return { ok: false, detail: ${JSON.stringify(t('insertFailed'))} };
     }
+    input.focus();
 
     const inputRect = input.getBoundingClientRect();
     const buttons = [...document.querySelectorAll('button, [role="button"]')]
       .filter((b) => {
         const r = b.getBoundingClientRect();
-        return r.width > 10 && r.height > 10 && !b.disabled &&
+        return r.width > 10 && r.height > 10 && r.width < 220 && !b.disabled &&
           b.getAttribute('aria-disabled') !== 'true';
       });
-    const sendBtn = buttons
-      .map((b) => {
-        const label = ((b.getAttribute('aria-label') || '') + ' ' + (b.title || '') + ' ' +
-          (b.textContent || '')).toLowerCase().trim();
-        let score = -1;
-        if (/^(send|odeslat|submit|spustit|start|run|create|vytvořit)/.test(label)) score = 100;
-        else if (/send|odeslat|submit/.test(label)) score = 50;
-        else if (b.type === 'submit') score = 40;
-        if (score >= 0) {
-          const r = b.getBoundingClientRect();
-          score -= Math.hypot(r.left - inputRect.right, r.top - inputRect.top) / 100;
-        }
-        return { b, score };
-      })
-      .filter((c) => c.score >= 0)
-      .sort((a, b) => b.score - a.score)[0];
-
-    const urlBefore = location.href;
-    if (sendBtn) {
-      sendBtn.b.click();
-    } else {
-      for (const type of ['keydown', 'keypress', 'keyup']) {
-        input.dispatchEvent(new KeyboardEvent(type, {
-          key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true,
-        }));
+    const scored = buttons.map((b) => {
+      const label = ((b.getAttribute('aria-label') || '') + ' ' + (b.title || '') + ' ' +
+        (b.textContent || '')).toLowerCase().trim();
+      const r = b.getBoundingClientRect();
+      let score = -1;
+      if (/send|odeslat|submit|spustit|start|run|create|vytvořit|ask|zeptat/.test(label)) score = 100;
+      else if (b.type === 'submit') score = 60;
+      else if (!label && Math.abs(r.top - inputRect.top) < 120 &&
+               r.left > inputRect.left + inputRect.width / 2) score = 30;
+      if (score >= 0) {
+        score -= Math.hypot(r.left - inputRect.right, r.top - inputRect.top) / 100;
       }
-    }
+      return { b, score, r };
+    }).filter((c) => c.score >= 0).sort((a, b) => b.score - a.score);
+    const best = scored[0];
+    return {
+      ok: true,
+      filled: true,
+      url: location.href,
+      button: best ? {
+        x: Math.round(best.r.left + best.r.width / 2),
+        y: Math.round(best.r.top + best.r.height / 2),
+      } : null,
+    };
+  })()`;
+}
 
-    for (let i = 0; i < 20; i++) {
-      await sleep(300);
-      if (!valueNow().includes(TEXT.slice(0, 20)) || location.href !== urlBefore) {
-        return { ok: true, detail: ${JSON.stringify(t('sent'))} };
-      }
-    }
-    return { ok: true, detail: ${JSON.stringify(t('sentUnverified'))} };
+// Ověří, jestli zadání z pole zmizelo (odeslalo se) nebo se změnila URL.
+function buildCheckSentScript(text, urlBefore) {
+  return `(() => {
+    const TEXT = ${JSON.stringify(text)};
+    if (location.href !== ${JSON.stringify(urlBefore)}) return true;
+    const inputs = [...document.querySelectorAll(
+      'textarea, [contenteditable], div[role="textbox"], input[type="text"]')];
+    return !inputs.some((el) => {
+      const value = el.value !== undefined ? el.value : el.textContent || '';
+      return value.includes(TEXT.slice(0, 20));
+    });
   })()`;
 }
 
@@ -547,17 +573,65 @@ function waitForLoad(view, timeoutMs = 20000) {
   });
 }
 
+async function newChatUrl(svc, text) {
+  // Grok a Claude umí prompt předvyplnit z URL (?q=); zbytek se
+  // dopíše/odešle injekcí jako u ostatních.
+  if (svc.id === 'grok') return `https://grok.com/?q=${encodeURIComponent(text)}`;
+  if (svc.id === 'claude') return `https://claude.ai/new?q=${encodeURIComponent(text)}`;
+  return svc.newChat;
+}
+
 async function sendToService(svc, text) {
   const view = views[svc.id];
   const loaded = waitForLoad(view);
-  view.loadURL(svc.newChat);
+  view.loadURL(newChatUrl(svc, text));
   await loaded;
-  const result = await Promise.race([
-    view.executeJavaScript(buildInjectScript(text)),
+  const filled = await Promise.race([
+    view.executeJavaScript(buildInjectScript(text, svc.id)),
     new Promise((resolve) => setTimeout(
       () => resolve({ ok: false, detail: t('timeout') }), 30000)),
   ]);
-  return result;
+  if (!filled.ok) return filled;
+
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const checkSent = async () => {
+    try {
+      return await view.executeJavaScript(
+        buildCheckSentScript(text, filled.url));
+    } catch { return false; }
+  };
+  // Grok/Claude můžou ?q= odeslat samy.
+  await sleep(600);
+  if (await checkSent()) return { ok: true, detail: t('sent') };
+
+  const attempts = [];
+  if (filled.button) {
+    attempts.push(() => {
+      view.focus();
+      view.sendInputEvent({ type: 'mouseDown', x: filled.button.x,
+        y: filled.button.y, button: 'left', clickCount: 1 });
+      view.sendInputEvent({ type: 'mouseUp', x: filled.button.x,
+        y: filled.button.y, button: 'left', clickCount: 1 });
+    });
+  }
+  attempts.push(() => {
+    view.focus();
+    view.sendInputEvent({ type: 'keyDown', keyCode: 'Enter' });
+    view.sendInputEvent({ type: 'keyUp', keyCode: 'Enter' });
+  });
+  attempts.push(() => {
+    view.focus();
+    view.sendInputEvent({ type: 'keyDown', keyCode: 'Enter',
+      modifiers: ['control'] });
+    view.sendInputEvent({ type: 'keyUp', keyCode: 'Enter',
+      modifiers: ['control'] });
+  });
+  for (const attempt of attempts) {
+    attempt();
+    await sleep(900);
+    if (await checkSent()) return { ok: true, detail: t('sent') };
+  }
+  return { ok: false, detail: t('filledNotSent') };
 }
 
 async function sendPrompt() {
