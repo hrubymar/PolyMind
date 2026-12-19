@@ -614,6 +614,36 @@ function buildInjectScript(text, serviceId) {
         if (btn) { btn.click(); return labelOf(btn); }
         return '';
       };
+      // Tlačítko + vpravo v řádku „Postranní chaty“ / „Side chats“
+      // (ikonové, bez popisku — podle screenshotu z ostrého provozu).
+      const clickSideChatsPlus = () => {
+        const headings = [...document.querySelectorAll('*')].filter((el) => {
+          const text = (el.textContent || '').trim().toLowerCase();
+          return (text === 'postranní chaty' || text === 'side chats') &&
+            el.children.length === 0;
+        });
+        for (const heading of headings) {
+          let row = heading;
+          for (let i = 0; i < 6 && row.parentElement; i++) {
+            row = row.parentElement;
+            const r = row.getBoundingClientRect();
+            if (r.width >= 150 && r.height <= 60) {
+              const x = r.right - 18;
+              const y = r.top + r.height / 2;
+              const target = document.elementFromPoint(x, y);
+              if (!target) continue;
+              const clickable = target.closest('button, a, [role="button"]') || target;
+              for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) {
+                clickable.dispatchEvent(new MouseEvent(type, {
+                  bubbles: true, cancelable: true, clientX: x, clientY: y,
+                }));
+              }
+              return 'plus u Postranní chaty';
+            }
+          }
+        }
+        return '';
+      };
       const clickPlus = (maxLeft) => {
         const plus = allButtons()
           .filter((b) => !isAttach(b))
@@ -629,7 +659,13 @@ function buildInjectScript(text, serviceId) {
       };
       const urlBefore = location.href;
       const desktopLayout = window.innerWidth >= 900;
-      let clicked = clickDirectNewChat();
+      let clicked = clickDirectNewChat() || clickSideChatsPlus();
+      if (clicked) {
+        await sleep(1200);
+        const menuClicked = clickDirectNewChat();
+        if (menuClicked) clicked += ' > ' + menuClicked;
+        await sleep(600);
+      }
       if (!clicked && desktopLayout) {
         // Široký panel: seznam chatů a + jsou vidět v levém railu.
         clicked = clickPlus(300);
@@ -651,7 +687,7 @@ function buildInjectScript(text, serviceId) {
         if (drawerBtn) {
           drawerBtn.click();
           await sleep(1200);
-          clicked = clickDirectNewChat();
+          clicked = clickDirectNewChat() || clickSideChatsPlus();
           if (!clicked) {
             clicked = clickPlus(360);
           }
