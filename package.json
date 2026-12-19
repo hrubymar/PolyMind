@@ -45,8 +45,8 @@
     "predist:win": "node scripts/generate-icon.js",
     "start": "electron ."
   },
-  "version": "1.0.3",
-  "homepage": "https://github.com/hrubymar/MyAIClient",
+  "version": "1.0.4",
+  "homepage": "https://github.com/hrubymar/PolyMind",
   "engines": {
     "node": ">=26"
   },

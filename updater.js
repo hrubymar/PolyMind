@@ -1,6 +1,6 @@
 'use strict';
 
-// Autoupdate přes GitHub Releases repozitáře hrubymar/MyAIClient.
+// Autoupdate přes GitHub Releases repozitáře hrubymar/PolyMind.
 //
 // Proč vlastní řešení a ne electron-updater: ten na Linuxu umí sám
 // nainstalovat jen AppImage, ne .deb (a Martin jede na .deb z Mintu).
@@ -18,7 +18,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { spawn } = require('node:child_process');
 
-const REPO = 'hrubymar/MyAIClient';
+const REPO = 'hrubymar/PolyMind';
 const LATEST_RELEASE_API =
   process.env.MYAICLIENT_UPDATE_API ||
   `https://api.github.com/repos/${REPO}/releases/latest`;

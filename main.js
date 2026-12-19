@@ -112,10 +112,10 @@ app.whenReady().then(() => {
   ipcMain.handle('update:restart', () => updater.restart());
   ipcMain.handle('update:open-releases', (_e, url) => {
     if (typeof url === 'string' &&
-        url.startsWith('https://github.com/hrubymar/MyAIClient/releases')) {
+        url.startsWith('https://github.com/hrubymar/PolyMind/releases')) {
       return shell.openExternal(url);
     }
-    return shell.openExternal('https://github.com/hrubymar/MyAIClient/releases');
+    return shell.openExternal('https://github.com/hrubymar/PolyMind/releases');
   });
   if (app.isPackaged) {
     setTimeout(() => updater.check(), 5000);
