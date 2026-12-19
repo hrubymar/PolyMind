@@ -597,33 +597,69 @@ function buildInjectScript(text, serviceId) {
 
     // Muse: nejdřív otevřít nový postranní chat, ať zadání nejde
     // do hlavního vlákna.
+    let museDebug = '';
     if (SERVICE === 'muse') {
       const labelOf = (b) => ((b.getAttribute('aria-label') || '') + ' ' +
-        (b.title || '') + ' ' + (b.textContent || '')).toLowerCase();
-      const clickNewChat = () => {
-        const buttons = [...document.querySelectorAll('button, a, [role="button"], [role="menuitem"]')];
-        let btn = buttons.find((b) =>
-          /new (side )?chat|nový (postranní )?chat|postranní chat|side chat|new conversation|nová konverzace/.test(labelOf(b)));
-        if (!btn) {
-          // Ikona + v levém railu (vytvořit nový chat).
-          btn = buttons
-            .filter((b) => /new|create|add|plus|nový|vytvořit|přidat/.test(labelOf(b)))
-            .filter((b) => b.getBoundingClientRect().left < 90)
-            .sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top)[0];
-        }
-        if (btn) { btn.click(); return true; }
-        return false;
+        (b.title || '') + ' ' + (b.textContent || '')).trim().toLowerCase();
+      const allButtons = () =>
+        [...document.querySelectorAll('button, a, [role="button"], [role="menuitem"]')]
+          .filter((b) => {
+            const r = b.getBoundingClientRect();
+            return r.width > 0 && r.height > 0;
+          });
+      const isAttach = (b) => /příloh|attach|file|soubor|fot|photo|image|obrázek/.test(labelOf(b));
+      const clickDirectNewChat = () => {
+        const btn = allButtons().find((b) => !isAttach(b) &&
+          /new (side )?chat|nový (postranní )?chat|postranní chat|side chat|new conversation|nová konverzace|vytvořit chat|create chat/.test(labelOf(b)));
+        if (btn) { btn.click(); return labelOf(btn); }
+        return '';
       };
-      for (let i = 0; i < 20; i++) {
-        if (clickNewChat()) {
+      const urlBefore = location.href;
+      let clicked = clickDirectNewChat();
+      if (!clicked) {
+        // Seznam chatů je v úzkém panelu schovaný pod tlačítkem vlevo nahoře.
+        const drawerBtn = allButtons()
+          .filter((b) => {
+            const r = b.getBoundingClientRect();
+            return r.left < 90 && r.top < 90 && !isAttach(b);
+          })
+          .sort((a, b) => a.getBoundingClientRect().left - b.getBoundingClientRect().left)[0];
+        if (drawerBtn) {
+          drawerBtn.click();
           await sleep(1200);
-          // Po kliku se mohlo otevřít menu; v něm znovu hledat nový chat.
-          clickNewChat();
+          clicked = clickDirectNewChat();
+          if (!clicked) {
+            // Tlačítko + v otevřeném seznamu chatů (ne příloha v composeru).
+            const plus = allButtons()
+              .filter((b) => !isAttach(b))
+              .filter((b) => /new|create|nový|vytvořit/.test(labelOf(b)) ||
+                (b.textContent || '').trim() === '+')
+              .filter((b) => {
+                const r = b.getBoundingClientRect();
+                return r.left < 360 && r.top < window.innerHeight - 180;
+              })
+              .sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top)[0];
+            if (plus) { plus.click(); clicked = labelOf(plus) || '+'; }
+          }
+          await sleep(1000);
+          // Po kliku se mohlo otevřít menu s položkou nového chatu.
+          const menuClicked = clickDirectNewChat();
+          if (menuClicked) clicked += ' > ' + menuClicked;
           await sleep(800);
-          break;
         }
-        await sleep(300);
+      } else {
+        await sleep(1200);
       }
+      const labels = allButtons()
+        .filter((b) => {
+          const r = b.getBoundingClientRect();
+          return r.left < 360 && r.top < 220;
+        })
+        .map((b) => labelOf(b).slice(0, 28))
+        .filter(Boolean)
+        .slice(0, 8)
+        .join(' | ');
+      museDebug = 'klik: ' + (clicked || 'nic') + '; url: ' + urlBefore + ' -> ' + location.href + '; tlačítka: ' + labels;
     }
 
     let input = null;
@@ -695,6 +731,7 @@ function buildInjectScript(text, serviceId) {
       ok: true,
       filled: true,
       url: location.href,
+      debug: museDebug || undefined,
       button: best ? {
         x: Math.round(best.r.left + best.r.width / 2),
         y: Math.round(best.r.top + best.r.height / 2),
@@ -810,7 +847,7 @@ async function sendToService(svc, text) {
   };
   // Grok/Claude můžou ?q= odeslat samy.
   await sleep(600);
-  if (await checkSent()) return { ok: true, detail: t('sent') };
+  if (await checkSent()) return { ok: true, detail: t('sent') + (filled.debug ? ` (${filled.debug})` : '') };
 
   const attempts = [];
   if (filled.button) {
@@ -846,7 +883,7 @@ async function sendToService(svc, text) {
       continue;
     }
     await sleep(900);
-    if (await checkSent()) return { ok: true, detail: t('sent') };
+    if (await checkSent()) return { ok: true, detail: t('sent') + (filled.debug ? ` (${filled.debug})` : '') };
   }
   return {
     ok: false,
