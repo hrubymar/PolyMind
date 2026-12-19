@@ -25,10 +25,20 @@ weby běží v plnohodnotném Chromiu a přihlášení zůstává uložené
   Přepínač **Nová konverzace / Pokračovat** volí, jestli další prompt
   založí nová vlákna, nebo jako follow-up pokračuje v aktuálních
   konverzacích vybraných AI (rozepsaný koncept v panelu se nemaže,
-  prompt se připojí za něj). **Historie** uchovává posledních 100
-  odeslání včetně režimu, cílových AI a adres vzniklých konverzací:
-  jde v ní hledat, prompt znovu použít a celou sadu konverzací
-  jedním klikem znovu otevřít — další prompt pak pokračuje v ní.
+  prompt se připojí za něj). Třetí režim **Štafeta** předává téma mezi
+  vybranými AI v pořadí pilulek: ve stylu *kritika a oprava* první AI
+  odpoví, další odpověď zkritizuje a první ji opraví (počet kol =
+  počet kritiků, kteří se protočí); ve stylu *debata* AI proti sobě
+  argumentují na zadaný počet kol. Odpověď se z panelu zachytí
+  automaticky (čeká se na ustálení textu a zmizení tlačítka Stop),
+  průběh jde zastavit tlačítkem Zastavit štafetu a každý tah se zapíše
+  do historie. **Historie** uchovává posledních 100 spojených
+  konverzací včetně režimu, cílových AI a adres vzniklých konverzací:
+  navazující zprávy v režimu Pokračovat se stejnými AI se neukládají
+  jako nová historie, ale zařadí se pod spojenou konverzaci. V historii
+  jde hledat (i v navazujících zprávách), prompt znovu použít a celou
+  sadu konverzací jedním klikem znovu otevřít — další prompt pak
+  pokračuje v ní.
 - Nastavení (⚙) se otevírá jako subokno se sekcemi **Obecné**
   (jazyk rozhraní — automaticky podle systému, výchozí angličtina,
   překlady do 16 jazyků včetně češtiny a RTL; rozdělení obrazovky na

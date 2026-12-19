@@ -139,11 +139,27 @@
           <div id="mode-toggle" role="group" aria-label="Režim odeslání">
             <button id="mode-new" aria-pressed="true" data-i18n="modeNew">New conversation</button>
             <button id="mode-continue" aria-pressed="false" data-i18n="modeContinue">Continue</button>
+            <button id="mode-relay" aria-pressed="false" data-i18n="modeRelay">Relay</button>
+          </div>
+          <div id="relay-config" hidden>
+            <label class="relay-field">
+              <span data-i18n="relayStyle">Style</span>
+              <select id="relay-style">
+                <option value="chain" data-i18n="relayChain">Relay: critique and fix</option>
+                <option value="debate" data-i18n="relayDebate">Debate: against each other</option>
+              </select>
+            </label>
+            <label class="relay-field">
+              <span data-i18n="relayRounds">Rounds</span>
+              <input id="relay-rounds" type="number" min="1" max="10" step="1" value="2">
+            </label>
+            <p id="relay-hint" data-i18n="relayHint">The selected AIs take turns in the order of the pills. The first one answers, the next critiques, the first fixes it.</p>
           </div>
           <textarea id="prompt" rows="5" data-i18n-placeholder="promptPlaceholder" placeholder="Write your prompt…"></textarea>
           <span class="toolbar-label" data-i18n="sendTo">Send to:</span>
           <div id="send-toggles" role="group" aria-label="AI pro odeslání"></div>
           <button id="send" data-i18n="send">Send</button>
+          <button id="relay-stop" hidden data-i18n="relayStop">Stop relay</button>
           <span id="status" role="status"></span>
         </section>
         <section id="history-panel">

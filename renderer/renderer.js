@@ -55,12 +55,21 @@ let polymindOpen = localStorage.getItem('polymindOpen') !== null
 let polymindWidth = Math.min(640, Math.max(300,
   parseInt(localStorage.getItem('polymindWidth') || '380', 10) || 380));
 // 'new' = nová konverzace, 'continue' = follow-up do aktuálních vláken.
-let composerMode = localStorage.getItem('composerMode') === 'continue' ? 'continue' : 'new';
+let composerMode = ['continue', 'relay'].includes(localStorage.getItem('composerMode'))
+  ? localStorage.getItem('composerMode') : 'new';
+let relayStyle = localStorage.getItem('relayStyle') === 'debate' ? 'debate' : 'chain';
+let relayRounds = Math.min(10, Math.max(1,
+  parseInt(localStorage.getItem('relayRounds') || '2', 10) || 2));
 // Historie broadcastů: [{ id, at, mode, prompt, targets: [{id, ok, url}] }]
 let sendHistory = [];
 try {
   const parsed = JSON.parse(localStorage.getItem('sendHistory') || '[]');
-  if (Array.isArray(parsed)) sendHistory = parsed.filter((e) => e && e.prompt && Array.isArray(e.targets));
+  if (Array.isArray(parsed)) {
+    sendHistory = parsed.filter((e) => e && e.prompt && Array.isArray(e.targets));
+    for (const entry of sendHistory) {
+      if (!Array.isArray(entry.followUps)) entry.followUps = [];
+    }
+  }
 } catch { sendHistory = []; }
 function saveHistory() {
   sendHistory = sendHistory.slice(0, 100);
@@ -682,21 +691,40 @@ document.getElementById('kofi-button').addEventListener('click', () => {
 
 const modeNewBtn = document.getElementById('mode-new');
 const modeContinueBtn = document.getElementById('mode-continue');
+const modeRelayBtn = document.getElementById('mode-relay');
+const relayConfigEl = document.getElementById('relay-config');
+const relayStyleEl = document.getElementById('relay-style');
+const relayRoundsEl = document.getElementById('relay-rounds');
 const historyList = document.getElementById('history-list');
 const historySearch = document.getElementById('history-search');
 
 function applyComposerMode() {
   modeNewBtn.setAttribute('aria-pressed', String(composerMode === 'new'));
   modeContinueBtn.setAttribute('aria-pressed', String(composerMode === 'continue'));
-  promptEl.placeholder = t(composerMode === 'continue' ? 'promptPlaceholderContinue' : 'promptPlaceholder');
+  modeRelayBtn.setAttribute('aria-pressed', String(composerMode === 'relay'));
+  relayConfigEl.hidden = composerMode !== 'relay';
+  promptEl.placeholder = t(composerMode === 'continue' ? 'promptPlaceholderContinue'
+    : composerMode === 'relay' ? 'promptPlaceholderRelay' : 'promptPlaceholder');
   localStorage.setItem('composerMode', composerMode);
 }
 function setComposerMode(mode) {
-  composerMode = mode === 'continue' ? 'continue' : 'new';
+  composerMode = ['continue', 'relay'].includes(mode) ? mode : 'new';
   applyComposerMode();
 }
 modeNewBtn.addEventListener('click', () => setComposerMode('new'));
 modeContinueBtn.addEventListener('click', () => setComposerMode('continue'));
+modeRelayBtn.addEventListener('click', () => setComposerMode('relay'));
+relayStyleEl.value = relayStyle;
+relayRoundsEl.value = String(relayRounds);
+relayStyleEl.addEventListener('change', () => {
+  relayStyle = relayStyleEl.value === 'debate' ? 'debate' : 'chain';
+  localStorage.setItem('relayStyle', relayStyle);
+});
+relayRoundsEl.addEventListener('change', () => {
+  relayRounds = Math.min(10, Math.max(1, parseInt(relayRoundsEl.value, 10) || 1));
+  relayRoundsEl.value = String(relayRounds);
+  localStorage.setItem('relayRounds', String(relayRounds));
+});
 applyComposerMode();
 
 function serviceName(id) {
@@ -732,6 +760,12 @@ function reuseHistoryPrompt(entry) {
   for (const svc of SERVICES.filter((s) => s.ai)) {
     sendTo[svc.id] = entry.targets.some((target) => target.id === svc.id);
   }
+  if (entry.relay) {
+    relayStyle = entry.relay.style === 'debate' ? 'debate' : 'chain';
+    relayRounds = Math.min(10, Math.max(1, entry.relay.rounds || 2));
+    relayStyleEl.value = relayStyle;
+    relayRoundsEl.value = String(relayRounds);
+  }
   setComposerMode(entry.mode);
   localStorage.setItem('sendTo', JSON.stringify(sendTo));
   renderToggles();
@@ -742,6 +776,7 @@ function renderHistory() {
   const query = historySearch.value.trim().toLowerCase();
   const entries = sendHistory.filter((entry) => !query ||
     entry.prompt.toLowerCase().includes(query) ||
+    (entry.followUps || []).some((f) => f.prompt.toLowerCase().includes(query)) ||
     entry.targets.some((target) => serviceName(target.id).toLowerCase().includes(query)));
   historyList.innerHTML = '';
   if (!entries.length) {
@@ -758,7 +793,12 @@ function renderHistory() {
     const meta = document.createElement('span');
     meta.className = 'history-meta';
     const when = new Date(entry.at);
-    meta.textContent = `${Number.isNaN(when.getTime()) ? '' : when.toLocaleString(currentLocale)} · ${t(entry.mode === 'continue' ? 'modeContinue' : 'modeNew')}`;
+    const modeLabel = entry.mode === 'relay'
+      ? `${t('modeRelay')} · ${t(entry.relay && entry.relay.style === 'debate' ? 'relayDebate' : 'relayChain')}`
+      : t(entry.mode === 'continue' ? 'modeContinue' : 'modeNew');
+    const followCount = (entry.followUps || []).length;
+    meta.textContent = `${Number.isNaN(when.getTime()) ? '' : when.toLocaleString(currentLocale)} · ${modeLabel}` +
+      (followCount ? ` · ${t('followUps', { count: followCount })}` : '');
 
     const prompt = document.createElement('span');
     prompt.className = 'history-prompt';
@@ -790,7 +830,24 @@ function renderHistory() {
       renderHistory();
     });
 
-    row.append(meta, prompt, targets, openBtn, reuseBtn, deleteBtn);
+    row.append(meta, prompt);
+    // Navazující zprávy spojené konverzace (follow-upy i tahy štafety).
+    for (const followUp of entry.followUps || []) {
+      const sub = document.createElement('div');
+      sub.className = 'history-followup';
+      const subWhen = new Date(followUp.at);
+      const subMeta = document.createElement('span');
+      subMeta.className = 'history-followup-meta';
+      subMeta.textContent = Number.isNaN(subWhen.getTime())
+        ? '↳' : `↳ ${subWhen.toLocaleTimeString(currentLocale)}`;
+      const subPrompt = document.createElement('span');
+      subPrompt.className = 'history-followup-prompt';
+      subPrompt.textContent = followUp.prompt.replace(/\s+/g, ' ').slice(0, 220);
+      subPrompt.title = followUp.prompt;
+      sub.append(subMeta, subPrompt);
+      row.appendChild(sub);
+    }
+    row.append(targets, openBtn, reuseBtn, deleteBtn);
     historyList.appendChild(row);
   }
 }
@@ -1249,11 +1306,316 @@ async function sendToService(svc, text, mode = 'new') {
   };
 }
 
+function sameTargetSet(entry, ids) {
+  const entryIds = entry.targets.map((target) => target.id);
+  return entryIds.length === ids.length && ids.every((id) => entryIds.includes(id));
+}
+
+// URL konverzací se po pár sekundách dočtou, protože nová vlákna
+// dostanou vlastní adresu až po odeslání.
+function refreshEntryUrls(entry) {
+  setTimeout(() => {
+    let changed = false;
+    for (const target of entry.targets) {
+      if (!target.ok) continue;
+      const svc = SERVICES.find((svc2) => svc2.id === target.id);
+      try {
+        const url = views[target.id].getURL();
+        if (svc && isRememberedUrl(svc, url) && url !== target.url) {
+          target.url = url;
+          changed = true;
+        }
+      } catch { /* panel mezitím zmizel */ }
+    }
+    if (changed) { saveHistory(); renderHistory(); }
+  }, 4000);
+}
+
+// Záznam do historie. Pokračovat se stejnými AI není nová historie:
+// navazující zpráva se zařadí pod spojenou konverzaci (nejnovější
+// záznam se stejnou sadou AI) a ten se posune nahoru.
+function recordHistory(mode, text, outcomes, extra = {}) {
+  const ids = outcomes.map((o) => o.svc.id);
+  if (mode === 'continue') {
+    const existing = sendHistory.find((entry) => sameTargetSet(entry, ids));
+    if (existing) {
+      existing.followUps = existing.followUps || [];
+      existing.followUps.push({
+        at: new Date().toISOString(), mode, prompt: text,
+      });
+      existing.updatedAt = new Date().toISOString();
+      for (const outcome of outcomes) {
+        const target = existing.targets.find((t2) => t2.id === outcome.svc.id);
+        if (target) {
+          target.ok = outcome.ok;
+          if (outcome.url) target.url = outcome.url;
+        }
+      }
+      sendHistory = [existing, ...sendHistory.filter((e) => e !== existing)];
+      saveHistory();
+      renderHistory();
+      refreshEntryUrls(existing);
+      return existing;
+    }
+  }
+  const entry = {
+    id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+    at: new Date().toISOString(),
+    mode,
+    prompt: text,
+    targets: outcomes.map((o) => ({ id: o.svc.id, ok: o.ok, url: o.url })),
+    followUps: [],
+    ...extra,
+  };
+  sendHistory.unshift(entry);
+  saveHistory();
+  renderHistory();
+  refreshEntryUrls(entry);
+  return entry;
+}
+
+
+// --- Štafeta / debata -------------------------------------------------------
+//
+// Odpověď AI se zachytí z panelu bez API: před odesláním se nasnímají
+// textové bloky stránky, po odeslání se čeká, až přibudou nové bloky
+// a text se ustálí (a zmizí tlačítko Stop). Nové bloky = odpověď.
+
+function buildExtractScript() {
+  return `(() => {
+    const blocks = [];
+    const seen = new Set();
+    let els = [...document.querySelectorAll(
+      'main p, main li, main pre, main h1, main h2, main h3, main h4, ' +
+      'main blockquote, main td, main th, [role="main"] p, [role="main"] li, ' +
+      '[role="main"] pre')];
+    if (!els.length) {
+      els = [...document.querySelectorAll('p, li, pre, h1, h2, h3, h4, blockquote, td, th')];
+    }
+    for (const el of els) {
+      if (el.closest('nav, aside, header, footer, button, [role="navigation"]')) continue;
+      if (el.tagName === 'LI' && el.querySelector('p')) continue;
+      const r = el.getBoundingClientRect();
+      if (r.width === 0 || r.height === 0) continue;
+      const text = (el.innerText || el.textContent || '').trim().replace(/\\s+/g, ' ');
+      if (!text || seen.has(text)) continue;
+      seen.add(text);
+      blocks.push(text.slice(0, 6000));
+    }
+    const generating = [...document.querySelectorAll('button, [role="button"]')]
+      .some((b) => {
+        const r = b.getBoundingClientRect();
+        if (r.width === 0 || r.height === 0) return false;
+        const label = ((b.getAttribute('aria-label') || '') + ' ' +
+          (b.title || '') + ' ' + (b.textContent || '')).toLowerCase();
+        return /stop|zastavit|přerušit|arrêter|detener|parar|остановить/.test(label);
+      });
+    return JSON.stringify({ blocks: blocks.slice(-160), generating });
+  })()`;
+}
+
+async function extractBlocks(svc) {
+  const raw = await views[svc.id].executeJavaScript(buildExtractScript());
+  return typeof raw === 'string' ? JSON.parse(raw) : raw;
+}
+
+async function waitForAnswer(svc, promptText, before, token) {
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const normalizedPrompt = promptText.replace(/\s+/g, ' ');
+  const started = Date.now();
+  let lastText = '';
+  let stable = 0;
+  while (Date.now() - started < 300000) {
+    if (token.cancelled) throw { cancelled: true };
+    await sleep(1500);
+    let data;
+    try {
+      data = await extractBlocks(svc);
+    } catch {
+      continue; // stránka naviguje, zkus znovu
+    }
+    const fresh = (data.blocks || []).filter((block) =>
+      !before.has(block) &&
+      !(block.length >= 12 && normalizedPrompt.includes(block.slice(0, 60))));
+    const text = fresh.join('\n\n').trim();
+    if (text.length >= 20 && !data.generating) {
+      if (text === lastText) {
+        stable++;
+        if (stable >= 2) return text;
+      } else {
+        lastText = text;
+        stable = 0;
+      }
+    } else {
+      stable = 0;
+      if (text) lastText = text;
+    }
+    if (!text && !data.generating && Date.now() - started > 120000) break;
+  }
+  throw new Error(t('timeout'));
+}
+
+function relayTemplates() {
+  if (currentLocale === 'cs') {
+    return {
+      steps: { answer: 'odpověď', critique: 'kritika', fix: 'oprava', argument: 'příspěvek' },
+      critique: (topic, answer) =>
+        `Původní zadání:\n${topic}\n\nOdpověď jiného AI:\n${answer}\n\n` +
+        'Zkritizuj tuto odpověď: najdi chyby, slabá místa a co v ní chybí. ' +
+        'Buď konkrétní a stručný, odpověď zatím nepřepisuj.',
+      fix: (critique) =>
+        `Kritika tvé předchozí odpovědi:\n${critique}\n\n` +
+        'Oprav svou odpověď podle kritiky a napiš finální verzi. ' +
+        'Na začátku stručně shrň, co jsi změnil.',
+      stance: (topic) =>
+        `${topic}\n\nZaujmi k tématu jasné stanovisko a obhaj ho konkrétními argumenty.`,
+      opposite: (topic, prev) =>
+        `Téma:\n${topic}\n\nPředchozí příspěvek oponenta:\n${prev}\n\n` +
+        'Zaujmi opačné stanovisko, vyvrať oponentovy argumenty a obhaj svou pozici. Buď konkrétní.',
+      rebut: (topic, prev) =>
+        `Téma:\n${topic}\n\nPředchozí příspěvek oponenta:\n${prev}\n\n` +
+        'Reaguj na oponenta: vyvrať jeho argumenty a dál obhaj své původní stanovisko. Neopakuj se.',
+    };
+  }
+  return {
+    steps: { answer: 'answer', critique: 'critique', fix: 'fix', argument: 'argument' },
+    critique: (topic, answer) =>
+      `Original task:\n${topic}\n\nAnother AI's answer:\n${answer}\n\n` +
+      'Critique this answer: find errors, weak points and what is missing. ' +
+      'Be specific and concise, do not rewrite the answer yet.',
+    fix: (critique) =>
+      `Critique of your previous answer:\n${critique}\n\n` +
+      'Fix your answer according to the critique and write the final version. ' +
+      'Start with a brief summary of what you changed.',
+    stance: (topic) =>
+      `${topic}\n\nTake a clear stance on the topic and defend it with concrete arguments.`,
+    opposite: (topic, prev) =>
+      `Topic:\n${topic}\n\nYour opponent's previous argument:\n${prev}\n\n` +
+      'Take the opposite stance, refute the opponent\'s arguments and defend your position. Be specific.',
+    rebut: (topic, prev) =>
+      `Topic:\n${topic}\n\nYour opponent's previous argument:\n${prev}\n\n` +
+      'Respond to your opponent: refute their arguments and keep defending your original stance. Do not repeat yourself.',
+  };
+}
+
+const relayStopBtn = document.getElementById('relay-stop');
+let relayToken = null;
+relayStopBtn.addEventListener('click', () => {
+  if (relayToken) relayToken.cancelled = true;
+});
+
+async function runRelay(topic, targets) {
+  const style = relayStyle;
+  const rounds = relayRounds;
+  const tpl = relayTemplates();
+  const token = { cancelled: false };
+  relayToken = token;
+  fullService = null;
+  for (const svc of targets) visible[svc.id] = true;
+  applyVisible();
+  sendBtn.disabled = true;
+  relayStopBtn.hidden = false;
+
+  const entry = recordHistory('relay', topic,
+    targets.map((svc) => ({ svc, ok: false, url: '' })),
+    { relay: { style, rounds } });
+  const used = new Set();
+  const truncate = (text) => text.length > 10000
+    ? `${text.slice(0, 10000)}\n…` : text;
+
+  const turn = async (svc, step, prompt) => {
+    if (token.cancelled) throw { cancelled: true };
+    statusEl.textContent = t('relayTurn', { name: svc.name, step: tpl.steps[step] });
+    let before = new Set();
+    try {
+      before = new Set((await extractBlocks(svc)).blocks || []);
+    } catch { /* snímek se nepovedl, diff bude od prázdna */ }
+    const mode = used.has(svc.id) ? 'continue' : 'new';
+    used.add(svc.id);
+    const result = await sendToService(svc, prompt, mode);
+    const target = entry.targets.find((t2) => t2.id === svc.id);
+    if (target) {
+      target.ok = !!result.ok;
+      if (result.url) target.url = result.url;
+    }
+    if (!result.ok) {
+      const err = new Error(result.detail || '');
+      err.svc = svc;
+      throw err;
+    }
+    statusEl.textContent = t('relayWaiting', { name: svc.name });
+    let answer;
+    try {
+      answer = await waitForAnswer(svc, prompt, before, token);
+    } catch (err) {
+      if (!err.cancelled) err.svc = svc;
+      throw err;
+    }
+    entry.followUps.push({
+      at: new Date().toISOString(),
+      mode: 'relay',
+      prompt: `${svc.name} · ${tpl.steps[step]}: ${answer.slice(0, 800)}`,
+    });
+    entry.updatedAt = new Date().toISOString();
+    saveHistory();
+    renderHistory();
+    return answer;
+  };
+
+  try {
+    if (style === 'chain') {
+      const author = targets[0];
+      const critics = targets.slice(1);
+      let answer = await turn(author, 'answer', topic);
+      for (let round = 0; round < rounds; round++) {
+        const critic = critics[round % critics.length];
+        const critique = await turn(critic, 'critique',
+          tpl.critique(topic, truncate(answer)));
+        answer = await turn(author, 'fix', tpl.fix(truncate(critique)));
+      }
+    } else {
+      const totalTurns = Math.min(20, rounds * targets.length);
+      let prev = '';
+      for (let i = 0; i < totalTurns; i++) {
+        const svc = targets[i % targets.length];
+        const prompt = i === 0 ? tpl.stance(topic)
+          : i === 1 ? tpl.opposite(topic, truncate(prev))
+            : tpl.rebut(topic, truncate(prev));
+        prev = await turn(svc, 'argument', prompt);
+      }
+    }
+    statusEl.textContent = t('relayDone');
+    promptEl.value = '';
+  } catch (err) {
+    if (err && err.cancelled) {
+      statusEl.textContent = t('relayCancelled');
+    } else {
+      statusEl.textContent = t('relayFailed', {
+        name: err && err.svc ? err.svc.name : '?',
+        detail: (err && err.message) || String(err),
+      });
+    }
+  } finally {
+    relayToken = null;
+    relayStopBtn.hidden = true;
+    sendBtn.disabled = false;
+    refreshEntryUrls(entry);
+    setTimeout(() => targets.forEach(refreshUsage), 3000);
+  }
+}
+
 async function sendPrompt() {
   const text = promptEl.value.trim();
-  const targets = SERVICES.filter((s) => s.ai && isEnabled(s) && sendTo[s.id]);
+  const targets = settings.order
+    .map((id) => SERVICES.find((s) => s.id === id))
+    .filter((s) => s && s.ai && isEnabled(s) && sendTo[s.id]);
   if (!text) { statusEl.textContent = t('writePromptFirst'); promptEl.focus(); return; }
   if (!targets.length) { statusEl.textContent = t('pickAi'); return; }
+  if (composerMode === 'relay') {
+    if (targets.length < 2) { statusEl.textContent = t('relayNeedTwo'); return; }
+    await runRelay(text, targets);
+    return;
+  }
 
   // Cílové AI musí být vidět, ať je vidět, co se v nich děje.
   fullService = null;
@@ -1274,33 +1636,7 @@ async function sendPrompt() {
   const results = outcomes.map((o) => `${o.svc.name} ${o.ok ? '✓' : '✗'} ${o.detail}`);
   statusEl.textContent = results.join(' · ');
 
-  // Záznam do historie; URL konverzací se po pár sekundách dočtou,
-  // protože nová vlákna dostanou vlastní adresu až po odeslání.
-  const entry = {
-    id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-    at: new Date().toISOString(),
-    mode,
-    prompt: text,
-    targets: outcomes.map((o) => ({ id: o.svc.id, ok: o.ok, url: o.url })),
-  };
-  sendHistory.unshift(entry);
-  saveHistory();
-  renderHistory();
-  setTimeout(() => {
-    let changed = false;
-    for (const target of entry.targets) {
-      if (!target.ok) continue;
-      const svc = SERVICES.find((s) => s.id === target.id);
-      try {
-        const url = views[target.id].getURL();
-        if (svc && isRememberedUrl(svc, url) && url !== target.url) {
-          target.url = url;
-          changed = true;
-        }
-      } catch { /* panel mezitím zmizel */ }
-    }
-    if (changed) { saveHistory(); renderHistory(); }
-  }, 4000);
+  recordHistory(mode, text, outcomes);
 
   setTimeout(() => targets.forEach(refreshUsage), 3000);
   sendBtn.disabled = false;
