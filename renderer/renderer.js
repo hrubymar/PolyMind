@@ -152,6 +152,26 @@ for (const svc of SERVICES) {
   view.setAttribute('partition', `persist:${svc.id}`);
   view.setAttribute('allowpopups', '');
   pane.appendChild(view);
+
+  // Dole v AI panelu tlačítko Pokračuj: po najetí nabídne ostatní AI
+  // a celá otevřená konverzace se pošle do vybrané.
+  if (svc.ai) {
+    pane.classList.add('pane-ai');
+    const foot = document.createElement('div');
+    foot.className = 'pane-foot';
+    foot.innerHTML = `
+      <div class="continue-wrap">
+        <div class="continue-menu" role="menu"></div>
+        <button class="continue-btn">${t('continueButton')} ▴</button>
+      </div>`;
+    pane.appendChild(foot);
+    const wrap = foot.querySelector('.continue-wrap');
+    const menu = foot.querySelector('.continue-menu');
+    const btn = foot.querySelector('.continue-btn');
+    const build = () => buildContinueMenu(svc, menu, btn);
+    wrap.addEventListener('mouseenter', build);
+    wrap.addEventListener('focusin', build);
+  }
   panesEl.appendChild(pane);
   panes[svc.id] = pane;
   views[svc.id] = view;
@@ -626,6 +646,9 @@ languageSelect.addEventListener('change', () => {
   renderToggles();
   applyVisible();
   applyComposerMode();
+  document.querySelectorAll('.continue-btn').forEach((btn) => {
+    btn.textContent = `${t('continueButton')} ▴`;
+  });
   renderHistory();
   if (updateState) renderUpdate(updateState);
 });
@@ -1601,6 +1624,138 @@ async function runRelay(topic, targets) {
     sendBtn.disabled = false;
     refreshEntryUrls(entry);
     setTimeout(() => targets.forEach(refreshUsage), 3000);
+  }
+}
+
+
+// --- Pokračuj: přenos celé konverzace do jiné AI ----------------------------
+
+function buildContinueMenu(source, menu, btn) {
+  menu.innerHTML = '';
+  const targets = settings.order
+    .map((id) => SERVICES.find((s) => s.id === id))
+    .filter((s) => s && s.ai && s.id !== source.id && isEnabled(s));
+  for (const target of targets) {
+    const item = document.createElement('button');
+    item.setAttribute('role', 'menuitem');
+    const dot = document.createElement('span');
+    dot.className = 'dot';
+    dot.style.setProperty('--svc', target.color);
+    const name = document.createElement('span');
+    name.textContent = target.name;
+    item.append(dot, name);
+    item.addEventListener('click', () => continueConversation(source, target, btn));
+    menu.appendChild(item);
+  }
+}
+
+// Celá konverzace z otevřené obrazovky panelu: nejdřív známé kontejnery
+// zpráv (s rolí), jinak textové bloky jako u štafety, jen všechny.
+function buildTranscriptScript() {
+  const userLabel = currentLocale === 'cs' ? 'Uživatel' : 'User';
+  const assistantLabel = currentLocale === 'cs' ? 'Asistent' : 'Assistant';
+  return `(() => {
+    const USER = ${JSON.stringify(userLabel)};
+    const ASSISTANT = ${JSON.stringify(assistantLabel)};
+    const clean = (el) => (el.innerText || el.textContent || '')
+      .replace(/[ \\t]+\\n/g, '\\n').replace(/\\n{3,}/g, '\\n\\n').trim();
+    const visibleEl = (el) => {
+      const r = el.getBoundingClientRect();
+      return r.width > 0 && r.height > 0;
+    };
+    let messages = [...document.querySelectorAll(
+      '[data-message-author-role], [data-testid="user-message"], ' +
+      '[data-testid="assistant-message"], [data-content="user-message"], ' +
+      '[data-content="ai-message"], message-content, .message-bubble')];
+    messages = messages.filter((el) => visibleEl(el) &&
+      !el.closest('nav, aside, header, footer') &&
+      !messages.some((other) => other !== el && el.contains(other)));
+    if (messages.length >= 2) {
+      const parts = [];
+      for (const el of messages) {
+        const text = clean(el);
+        if (!text) continue;
+        const role = el.getAttribute('data-message-author-role') ||
+          el.getAttribute('data-testid') || el.getAttribute('data-content') || '';
+        const label = /user/.test(role) ? USER
+          : /assistant|ai-message/.test(role) ? ASSISTANT : '';
+        parts.push(label ? label + ': ' + text : text);
+      }
+      if (parts.join('').length >= 20) {
+        return JSON.stringify({ text: parts.join('\\n\\n') });
+      }
+    }
+    const blocks = [];
+    const seen = new Set();
+    let els = [...document.querySelectorAll(
+      'main p, main li, main pre, main h1, main h2, main h3, main h4, ' +
+      'main blockquote, main td, main th, [role="main"] p, [role="main"] li, ' +
+      '[role="main"] pre')];
+    if (!els.length) {
+      els = [...document.querySelectorAll('p, li, pre, h1, h2, h3, h4, blockquote, td, th')];
+    }
+    for (const el of els) {
+      if (el.closest('nav, aside, header, footer, button, [role="navigation"]')) continue;
+      if (el.tagName === 'LI' && el.querySelector('p')) continue;
+      if (!visibleEl(el)) continue;
+      const text = clean(el);
+      if (!text || seen.has(text)) continue;
+      seen.add(text);
+      blocks.push(text);
+    }
+    return JSON.stringify({ text: blocks.join('\\n\\n') });
+  })()`;
+}
+
+async function continueConversation(source, target, btn) {
+  const originalLabel = `${t('continueButton')} ▴`;
+  btn.disabled = true;
+  btn.textContent = '…';
+  statusEl.textContent = t('continueSending', { from: source.name, to: target.name });
+  try {
+    const raw = await views[source.id].executeJavaScript(buildTranscriptScript());
+    const data = typeof raw === 'string' ? JSON.parse(raw) : raw;
+    let transcript = ((data && data.text) || '').trim();
+    if (transcript.length < 20) {
+      statusEl.textContent = t('conversationEmpty', { from: source.name });
+      btn.textContent = originalLabel;
+      return;
+    }
+    if (transcript.length > 24000) {
+      transcript = `${transcript.slice(0, 8000)}\n\n[…]\n\n${transcript.slice(-16000)}`;
+    }
+    const prompt = currentLocale === 'cs'
+      ? `Následující konverzace proběhla s AI asistentem ${source.name}. ` +
+        'Převezmi ji a pokračuj v ní jako bys ji vedl ty: stručně shrň, ' +
+        'kde jsme skončili, a navrhni další krok.\n\n' +
+        `--- Začátek konverzace ---\n${transcript}\n--- Konec konverzace ---`
+      : `The following conversation took place with the AI assistant ${source.name}. ` +
+        'Take it over and continue it as if you had led it: briefly summarize ' +
+        'where we left off and suggest the next step.\n\n' +
+        `--- Conversation start ---\n${transcript}\n--- Conversation end ---`;
+    fullService = null;
+    visible[target.id] = true;
+    applyVisible();
+    const result = await sendToService(target, prompt, 'new');
+    recordHistory('new',
+      `${t('continueButton')}: ${source.name} → ${target.name}`,
+      [{ svc: target, ok: !!result.ok, url: result.url || '' }]);
+    if (result.ok) {
+      statusEl.textContent = t('continueSent', { to: target.name });
+      btn.textContent = `${target.name} ✓`;
+    } else {
+      statusEl.textContent = t('continueFailed',
+        { to: target.name, detail: result.detail || '' });
+      btn.textContent = originalLabel;
+    }
+    setTimeout(() => refreshUsage(target), 3000);
+  } catch (err) {
+    statusEl.textContent = t('continueFailed',
+      { to: target.name, detail: (err && err.message) || String(err) });
+    btn.textContent = originalLabel;
+  } finally {
+    btn.disabled = false;
+    setTimeout(() => { btn.textContent = originalLabel; }, 3000);
   }
 }
 

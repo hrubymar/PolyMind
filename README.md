@@ -39,6 +39,12 @@ weby běží v plnohodnotném Chromiu a přihlášení zůstává uložené
   jde hledat (i v navazujících zprávách), prompt znovu použít a celou
   sadu konverzací jedním klikem znovu otevřít — další prompt pak
   pokračuje v ní.
+- Dole v každém AI panelu je tlačítko **Pokračuj**: po najetí nabídne
+  ostatní AI a po výběru vezme celou konverzaci z otevřené obrazovky
+  panelu a pošle ji do vybrané AI jako novou konverzaci s pokynem
+  převzít ji, shrnout, kde se skončilo, a navrhnout další krok
+  (dlouhé konverzace se zkrátí na začátek a konec). Přenos se zapíše
+  do historie.
 - Nastavení (⚙) se otevírá jako subokno se sekcemi **Obecné**
   (jazyk rozhraní — automaticky podle systému, výchozí angličtina,
   překlady do 16 jazyků včetně češtiny a RTL; rozdělení obrazovky na
