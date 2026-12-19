@@ -935,6 +935,26 @@ function buildInjectScript(text, serviceId, mode = 'new') {
       return scored.length ? scored[0].el : null;
     };
     const valueOf = (el) => (el.value !== undefined ? el.value : el.textContent || '');
+    // Některé editory (Kimi) při vložení textu zahodí konce řádků a slova
+    // slepí; ověření proto porovnává text bez bílých znaků.
+    const squash = (value) => String(value || '').replace(/\\s+/g, '');
+    const containsText = (value) =>
+      squash(value).includes(squash(TEXT.slice(0, 40)));
+    // V contenteditable vkládat po odstavcích: prostý insertText v něm
+    // konce řádků ztratí, insertParagraph je zachová.
+    const insertRichText = (text) => {
+      const lines = text.split('\\n');
+      let ok = true;
+      lines.forEach((line, index) => {
+        if (index > 0) {
+          if (!document.execCommand('insertParagraph', false, null)) {
+            document.execCommand('insertText', false, '\\n');
+          }
+        }
+        if (line && !document.execCommand('insertText', false, line)) ok = false;
+      });
+      return ok;
+    };
 
     // Muse: v režimu nové konverzace nejdřív otevřít nový postranní
     // chat, ať zadání nejde do hlavního vlákna. Follow-up (continue)
@@ -1103,7 +1123,7 @@ function buildInjectScript(text, serviceId, mode = 'new') {
     // Předvyplněno z ?q= (Grok, Claude): text už v poli je, nepřepisovat.
     // Follow-up nesmí smazat rozepsaný koncept v panelu: připojí se za něj.
     const existing = valueOf(input);
-    if (!existing.includes(TEXT.slice(0, 20))) {
+    if (!containsText(existing)) {
       const append = MODE === 'continue' && existing.trim().length > 0;
       const fullText = append ? existing.replace(/\\s+$/, '') + '\\n\\n' + TEXT : TEXT;
       if (input.tagName === 'TEXTAREA' || input.tagName === 'INPUT') {
@@ -1119,21 +1139,25 @@ function buildInjectScript(text, serviceId, mode = 'new') {
         range.collapse(false);
         selection.removeAllRanges();
         selection.addRange(range);
-        if (!document.execCommand('insertText', false, '\\n\\n' + TEXT)) {
+        if (!insertRichText('\\n\\n' + TEXT)) {
           input.textContent = fullText;
           input.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: TEXT }));
         }
       } else {
         document.execCommand('selectAll', false, null);
-        if (!document.execCommand('insertText', false, TEXT)) {
+        if (!insertRichText(TEXT)) {
           input.textContent = TEXT;
           input.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: TEXT }));
         }
       }
     }
     await sleep(500);
-    if (!valueOf(input).includes(TEXT.slice(0, 20))) {
-      return JSON.stringify({ ok: false, detail: ${JSON.stringify(t('insertFailed'))} });
+    if (!containsText(valueOf(input))) {
+      return JSON.stringify({
+        ok: false,
+        detail: ${JSON.stringify(t('insertFailed'))},
+        valuePreview: valueOf(input).slice(0, 120),
+      });
     }
     input.focus();
 
@@ -1195,9 +1219,11 @@ function buildCheckSentScript(text, urlBefore) {
     // Změna URL sama o sobě odeslání nedokazuje (modaly, přesměrování).
     const inputs = [...document.querySelectorAll(
       'textarea, [contenteditable], div[role="textbox"], input[type="text"]')];
+    const squash = (value) => String(value || '').replace(/\\s+/g, '');
+    const needle = squash(TEXT.slice(0, 40));
     return done(!inputs.some((el) => {
       const value = el.value !== undefined ? el.value : el.textContent || '';
-      return value.includes(TEXT.slice(0, 20));
+      return squash(value).includes(needle);
     }));
   })()`;
 }
@@ -1292,7 +1318,13 @@ async function sendToService(svc, text, mode = 'new') {
     } catch { /* stránka se ještě načítá */ }
     return { ok: false, detail: `fill: ${err.message || err}`, url: currentUrl() };
   }
-  if (!filled.ok) return { ...filled, url: currentUrl() };
+  if (!filled.ok) {
+    diag('inject-failed', {
+      service: svc.id, mode, detail: filled.detail,
+      valuePreview: filled.valuePreview,
+    }, 'warn');
+    return { ...filled, url: currentUrl() };
+  }
 
   const checkSent = async () => {
     try {

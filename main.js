@@ -210,8 +210,9 @@ app.whenReady().then(() => {
       writeLog('warn', 'panel-unresponsive', { url: contents.getURL() });
     });
     contents.on('console-message', (_e, level, message, _line, sourceId) => {
-      if (level >= 2) {
-        writeLog(level >= 3 ? 'error' : 'warn', 'panel-console', {
+      // Jen chyby: varování webů log zaplavila (167 z 172 řádků).
+      if (level >= 3) {
+        writeLog('error', 'panel-console', {
           message: String(message).slice(0, 500),
           source: String(sourceId || '').slice(0, 200),
         });
