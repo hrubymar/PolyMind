@@ -64,8 +64,8 @@ weby běží v plnohodnotném Chromiu a přihlášení zůstává uložené
   promptů a odpovědí — před odesláním k analýze si ho projdi.
   Panely na pozadí neusínají (vypnutý background throttling
   i Chromium uspávání překrytých oken) a notifikace z panelů jsou
-  povolené. Muse panel navíc dostává každou minutu keepalive
-  a nečinný (bez konceptu a běžící odpovědi) se po 10 minutách sám
+  povolené. Nečinný Muse panel (bez konceptu a běžící odpovědi)
+  se po 5 minutách sám
   obnoví, aby notifikace a žádosti o schválení nečekaly na ruční
   refresh; vypnout to jde v Nastavení → Obecné → Diagnostika.
 - Azure DevOps panel jde přes přihlašovací vstup

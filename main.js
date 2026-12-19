@@ -202,7 +202,12 @@ app.whenReady().then(() => {
     const ses = contents.session;
     if (!ses.__polymindPermissions) {
       ses.__polymindPermissions = true;
-      const allowed = ['notifications', 'fullscreen', 'clipboard-sanitized-write'];
+      // POZOR: 'notifications' záměrně nepovolujeme. Od verze 1.2.1,
+      // která je povolila, se žádosti o schválení v Muse panelu
+      // objevovaly až po ručním refreshi — web si nejspíš myslel, že
+      // notifikaci ukázal systém, a v stránce ji potlačil. Bez
+      // oprávnění se vrací původní chování s kartou přímo v chatu.
+      const allowed = ['fullscreen', 'clipboard-sanitized-write'];
       ses.setPermissionRequestHandler((_wc, permission, callback) => {
         const grant = allowed.includes(permission);
         writeLog('info', 'permission-request', { permission, grant });

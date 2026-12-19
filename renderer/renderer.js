@@ -2471,22 +2471,15 @@ applyVisible();
 
 // --- Živost Muse panelu ----------------------------------------------------
 // Realtime spojení Muse webu v panelu občas utichne a notifikace i
-// žádosti o schválení se objeví až po ručním refreshi. Každou minutu
-// proto panelu pošleme keepalive události a nečinný panel (bez konceptu,
-// bez běžící odpovědi, bez fokusu) po 10 minutách sami obnovíme.
+// žádosti o schválení se objeví až po ručním refreshi. Nečinný panel
+// (bez konceptu, bez běžící odpovědi, bez fokusu) proto po 5 minutách
+// sami obnovíme. Syntetické keepalive události jsme odstranili —
+// mohly web mást ohledně viditelnosti stránky.
 setInterval(async () => {
   const view = views.muse;
   if (!view) return;
-  try {
-    await view.executeJavaScript(`(() => {
-      window.dispatchEvent(new Event('online'));
-      document.dispatchEvent(new Event('visibilitychange'));
-      window.dispatchEvent(new Event('focus'));
-      return true;
-    })()`);
-  } catch { /* panel se načítá */ }
   if (settings.autoRefreshMuse === false) return;
-  if (Date.now() - lastMuseLoadAt < 10 * 60 * 1000) return;
+  if (Date.now() - lastMuseLoadAt < 5 * 60 * 1000) return;
   if (document.activeElement === view) return;
   try {
     const raw = await view.executeJavaScript(`(() => {
