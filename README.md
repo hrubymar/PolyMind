@@ -20,6 +20,13 @@ weby běží v plnohodnotném Chromiu a přihlášení zůstává uložené
   dostanou prompt předvyplněný přes ?q=, odeslání se zkouší
   důvěryhodným klikem na odesílací tlačítko, pak Enterem
   a Ctrl+Enterem; u Muse se nejdřív otevře nový postranní chat.
+  Přepínač **Nová konverzace / Pokračovat** volí, jestli další prompt
+  založí nová vlákna, nebo jako follow-up pokračuje v aktuálních
+  konverzacích vybraných AI (rozepsaný koncept v panelu se nemaže,
+  prompt se připojí za něj). **Historie** uchovává posledních 100
+  odeslání včetně režimu, cílových AI a adres vzniklých konverzací:
+  jde v ní hledat, prompt znovu použít a celou sadu konverzací
+  jedním klikem znovu otevřít — další prompt pak pokračuje v ní.
 - Nastavení (⚙): chování pilulek — PolyMind (více panelů vedle sebe)
   nebo taby (vždy jen jeden panel); jazyk rozhraní (automaticky podle
   systému, výchozí angličtina; překlady do 16 jazyků včetně češtiny,

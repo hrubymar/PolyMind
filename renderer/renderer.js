@@ -48,6 +48,18 @@ function isRememberedUrl(svc, url) {
 }
 const sendTo = loadState('sendTo', DEFAULT_SEND);
 let composerOpen = localStorage.getItem('composerOpen') === '1';
+// 'new' = nová konverzace, 'continue' = follow-up do aktuálních vláken.
+let composerMode = localStorage.getItem('composerMode') === 'continue' ? 'continue' : 'new';
+// Historie broadcastů: [{ id, at, mode, prompt, targets: [{id, ok, url}] }]
+let sendHistory = [];
+try {
+  const parsed = JSON.parse(localStorage.getItem('sendHistory') || '[]');
+  if (Array.isArray(parsed)) sendHistory = parsed.filter((e) => e && e.prompt && Array.isArray(e.targets));
+} catch { sendHistory = []; }
+function saveHistory() {
+  sendHistory = sendHistory.slice(0, 100);
+  try { localStorage.setItem('sendHistory', JSON.stringify(sendHistory)); } catch { /* plné úložiště historii jen neuloží */ }
+}
 
 const AI_IDS = SERVICES.filter((s) => s.ai).map((s) => s.id);
 const ALL_IDS = SERVICES.map((s) => s.id);
@@ -550,6 +562,8 @@ languageSelect.addEventListener('change', () => {
   renderOrder();
   renderToggles();
   applyVisible();
+  applyComposerMode();
+  renderHistory();
   if (updateState) renderUpdate(updateState);
 });
 
@@ -577,13 +591,149 @@ composerToggle.addEventListener('click', () => {
   applyComposer();
 });
 
+// --- Režim odeslání a historie ---------------------------------------------
+
+const modeNewBtn = document.getElementById('mode-new');
+const modeContinueBtn = document.getElementById('mode-continue');
+const historyToggle = document.getElementById('history-toggle');
+const historyPanel = document.getElementById('history-panel');
+const historyList = document.getElementById('history-list');
+const historySearch = document.getElementById('history-search');
+let historyOpen = false;
+
+function applyComposerMode() {
+  modeNewBtn.setAttribute('aria-pressed', String(composerMode === 'new'));
+  modeContinueBtn.setAttribute('aria-pressed', String(composerMode === 'continue'));
+  promptEl.placeholder = t(composerMode === 'continue' ? 'promptPlaceholderContinue' : 'promptPlaceholder');
+  localStorage.setItem('composerMode', composerMode);
+}
+function setComposerMode(mode) {
+  composerMode = mode === 'continue' ? 'continue' : 'new';
+  applyComposerMode();
+}
+modeNewBtn.addEventListener('click', () => setComposerMode('new'));
+modeContinueBtn.addEventListener('click', () => setComposerMode('continue'));
+applyComposerMode();
+
+function serviceName(id) {
+  const svc = SERVICES.find((s) => s.id === id);
+  return svc ? svc.name : id;
+}
+
+function openHistorySet(entry) {
+  fullService = null;
+  let opened = 0;
+  for (const target of entry.targets) {
+    const svc = SERVICES.find((s) => s.id === target.id && s.ai);
+    if (!svc || !isEnabled(svc)) continue;
+    visible[svc.id] = true;
+    sendTo[svc.id] = true;
+    if (target.url && isRememberedUrl(svc, target.url)) {
+      views[svc.id].loadURL(target.url);
+      opened++;
+    }
+  }
+  // Další prompt má pokračovat v právě otevřené sadě.
+  setComposerMode('continue');
+  localStorage.setItem('sendTo', JSON.stringify(sendTo));
+  renderToggles();
+  applyVisible();
+  statusEl.textContent = t('setOpened');
+  promptEl.focus();
+  return opened;
+}
+
+function reuseHistoryPrompt(entry) {
+  promptEl.value = entry.prompt;
+  for (const svc of SERVICES.filter((s) => s.ai)) {
+    sendTo[svc.id] = entry.targets.some((target) => target.id === svc.id);
+  }
+  setComposerMode(entry.mode);
+  localStorage.setItem('sendTo', JSON.stringify(sendTo));
+  renderToggles();
+  promptEl.focus();
+}
+
+function renderHistory() {
+  historyPanel.hidden = !historyOpen;
+  historyToggle.setAttribute('aria-pressed', String(historyOpen));
+  if (!historyOpen) return;
+  const query = historySearch.value.trim().toLowerCase();
+  const entries = sendHistory.filter((entry) => !query ||
+    entry.prompt.toLowerCase().includes(query) ||
+    entry.targets.some((target) => serviceName(target.id).toLowerCase().includes(query)));
+  historyList.innerHTML = '';
+  if (!entries.length) {
+    const empty = document.createElement('div');
+    empty.className = 'history-empty';
+    empty.textContent = t('historyEmpty');
+    historyList.appendChild(empty);
+    return;
+  }
+  for (const entry of entries) {
+    const row = document.createElement('div');
+    row.className = 'history-row';
+
+    const meta = document.createElement('span');
+    meta.className = 'history-meta';
+    const when = new Date(entry.at);
+    meta.textContent = `${Number.isNaN(when.getTime()) ? '' : when.toLocaleString(currentLocale)} · ${t(entry.mode === 'continue' ? 'modeContinue' : 'modeNew')}`;
+
+    const prompt = document.createElement('span');
+    prompt.className = 'history-prompt';
+    prompt.textContent = entry.prompt.replace(/\s+/g, ' ').slice(0, 160);
+    prompt.title = entry.prompt;
+
+    const targets = document.createElement('span');
+    targets.className = 'history-targets';
+    targets.textContent = entry.targets
+      .map((target) => `${serviceName(target.id)} ${target.ok ? '✓' : '✗'}`)
+      .join(' · ');
+
+    const openBtn = document.createElement('button');
+    openBtn.textContent = t('openSet');
+    openBtn.disabled = !entry.targets.some((target) => target.url);
+    openBtn.addEventListener('click', () => openHistorySet(entry));
+
+    const reuseBtn = document.createElement('button');
+    reuseBtn.textContent = t('reusePrompt');
+    reuseBtn.addEventListener('click', () => reuseHistoryPrompt(entry));
+
+    const deleteBtn = document.createElement('button');
+    deleteBtn.className = 'history-delete';
+    deleteBtn.textContent = '✕';
+    deleteBtn.title = t('clearHistory');
+    deleteBtn.addEventListener('click', () => {
+      sendHistory = sendHistory.filter((e) => e.id !== entry.id);
+      saveHistory();
+      renderHistory();
+    });
+
+    row.append(meta, prompt, targets, openBtn, reuseBtn, deleteBtn);
+    historyList.appendChild(row);
+  }
+}
+
+historyToggle.addEventListener('click', () => {
+  historyOpen = !historyOpen;
+  renderHistory();
+  if (historyOpen) historySearch.focus();
+});
+historySearch.addEventListener('input', renderHistory);
+document.getElementById('history-clear').addEventListener('click', () => {
+  sendHistory = [];
+  saveHistory();
+  renderHistory();
+});
+
 // Skript, který se spustí uvnitř stránky AI: najde vstupní pole a vloží
 // text (nebo použije předvyplněný z ?q=). Vrací { ok, detail, button }
 // kde button jsou souřadnice odesílacího tlačítka pro důvěryhodný klik.
-function buildInjectScript(text, serviceId) {
+function buildInjectScript(text, serviceId, mode = 'new') {
   return `(async () => {
     const TEXT = ${JSON.stringify(text)};
     const SERVICE = ${JSON.stringify(serviceId || '')};
+    const MODE = ${JSON.stringify(mode)};
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     const visibleEl = (el) => {
       const r = el.getBoundingClientRect();
@@ -610,10 +760,11 @@ function buildInjectScript(text, serviceId) {
     };
     const valueOf = (el) => (el.value !== undefined ? el.value : el.textContent || '');
 
-    // Muse: nejdřív otevřít nový postranní chat, ať zadání nejde
-    // do hlavního vlákna.
+    // Muse: v režimu nové konverzace nejdřív otevřít nový postranní
+    // chat, ať zadání nejde do hlavního vlákna. Follow-up (continue)
+    // zůstává v aktuálním vlákně.
     let museDebug = '';
-    if (SERVICE === 'muse') {
+    if (SERVICE === 'muse' && MODE === 'new') {
       const labelOf = (b) => ((b.getAttribute('aria-label') || '') + ' ' +
         (b.title || '') + ' ' + (b.textContent || '')).trim().toLowerCase();
       const allButtons = () =>
@@ -774,13 +925,28 @@ function buildInjectScript(text, serviceId) {
     input.focus();
     await sleep(200);
     // Předvyplněno z ?q= (Grok, Claude): text už v poli je, nepřepisovat.
-    if (!valueOf(input).includes(TEXT.slice(0, 20))) {
+    // Follow-up nesmí smazat rozepsaný koncept v panelu: připojí se za něj.
+    const existing = valueOf(input);
+    if (!existing.includes(TEXT.slice(0, 20))) {
+      const append = MODE === 'continue' && existing.trim().length > 0;
+      const fullText = append ? existing.replace(/\\s+$/, '') + '\\n\\n' + TEXT : TEXT;
       if (input.tagName === 'TEXTAREA' || input.tagName === 'INPUT') {
         const proto = input.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
         const setter = Object.getOwnPropertyDescriptor(proto, 'value').set;
-        setter.call(input, TEXT);
+        setter.call(input, fullText);
         input.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: TEXT }));
         input.dispatchEvent(new Event('change', { bubbles: true }));
+      } else if (append) {
+        const selection = window.getSelection();
+        const range = document.createRange();
+        range.selectNodeContents(input);
+        range.collapse(false);
+        selection.removeAllRanges();
+        selection.addRange(range);
+        if (!document.execCommand('insertText', false, '\\n\\n' + TEXT)) {
+          input.textContent = fullText;
+          input.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: TEXT }));
+        }
       } else {
         document.execCommand('selectAll', false, null);
         if (!document.execCommand('insertText', false, TEXT)) {
@@ -907,17 +1073,26 @@ function buildSendScript() {
   })()`;
 }
 
-async function sendToService(svc, text) {
+async function sendToService(svc, text, mode = 'new') {
   const view = views[svc.id];
-  const loaded = waitForLoad(view);
-  view.loadURL(newChatUrl(svc, text));
-  await loaded;
+  const currentUrl = () => {
+    try {
+      const url = view.getURL();
+      return isRememberedUrl(svc, url) ? url : '';
+    } catch { return ''; }
+  };
+  if (mode === 'new') {
+    const loaded = waitForLoad(view);
+    view.loadURL(newChatUrl(svc, text));
+    await loaded;
+  }
+  // Follow-up: žádná navigace, prompt jde do aktuálního vlákna panelu.
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   let filled;
   try {
     const runFill = async () => {
       const raw = await Promise.race([
-        view.executeJavaScript(buildInjectScript(text, svc.id)),
+        view.executeJavaScript(buildInjectScript(text, svc.id, mode)),
         new Promise((resolve) => setTimeout(
           () => resolve(JSON.stringify({ ok: false, detail: t('timeout') })), 30000)),
       ]);
@@ -937,11 +1112,11 @@ async function sendToService(svc, text) {
     try {
       const sent = await view.executeJavaScript(
         buildCheckSentScript(text, newChatUrl(svc, text)));
-      if (sent === true || sent === 'true') return { ok: true, detail: t('sent') };
+      if (sent === true || sent === 'true') return { ok: true, detail: t('sent'), url: currentUrl() };
     } catch { /* stránka se ještě načítá */ }
-    return { ok: false, detail: `fill: ${err.message || err}` };
+    return { ok: false, detail: `fill: ${err.message || err}`, url: currentUrl() };
   }
-  if (!filled.ok) return filled;
+  if (!filled.ok) return { ...filled, url: currentUrl() };
 
   const checkSent = async () => {
     try {
@@ -952,7 +1127,7 @@ async function sendToService(svc, text) {
   };
   // Grok/Claude můžou ?q= odeslat samy.
   await sleep(600);
-  if (await checkSent()) return { ok: true, detail: t('sent') + (filled.debug ? ` (${filled.debug})` : '') };
+  if (await checkSent()) return { ok: true, detail: t('sent') + (filled.debug ? ` (${filled.debug})` : ''), url: currentUrl() };
 
   const attempts = [];
   if (filled.button) {
@@ -988,11 +1163,12 @@ async function sendToService(svc, text) {
       continue;
     }
     await sleep(900);
-    if (await checkSent()) return { ok: true, detail: t('sent') + (filled.debug ? ` (${filled.debug})` : '') };
+    if (await checkSent()) return { ok: true, detail: t('sent') + (filled.debug ? ` (${filled.debug})` : ''), url: currentUrl() };
   }
   return {
     ok: false,
     detail: t('filledNotSent') + (lastError ? ` (${lastError})` : ''),
+    url: currentUrl(),
   };
 }
 
@@ -1007,20 +1183,51 @@ async function sendPrompt() {
   for (const svc of targets) visible[svc.id] = true;
   applyVisible();
 
+  const mode = composerMode;
   sendBtn.disabled = true;
   statusEl.textContent = t('sendingTo', { names: targets.map((s) => s.name).join(', ') });
-  const results = await Promise.all(targets.map(async (svc) => {
+  const outcomes = await Promise.all(targets.map(async (svc) => {
     try {
-      const r = await sendToService(svc, text);
-      return `${svc.name} ${r.ok ? '✓' : '✗'} ${r.detail}`;
+      const r = await sendToService(svc, text, mode);
+      return { svc, ok: !!r.ok, detail: r.detail, url: r.url || '' };
     } catch (err) {
-      return `${svc.name} ✗ ${err.message || err}`;
+      return { svc, ok: false, detail: err.message || String(err), url: '' };
     }
   }));
+  const results = outcomes.map((o) => `${o.svc.name} ${o.ok ? '✓' : '✗'} ${o.detail}`);
   statusEl.textContent = results.join(' · ');
+
+  // Záznam do historie; URL konverzací se po pár sekundách dočtou,
+  // protože nová vlákna dostanou vlastní adresu až po odeslání.
+  const entry = {
+    id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+    at: new Date().toISOString(),
+    mode,
+    prompt: text,
+    targets: outcomes.map((o) => ({ id: o.svc.id, ok: o.ok, url: o.url })),
+  };
+  sendHistory.unshift(entry);
+  saveHistory();
+  renderHistory();
+  setTimeout(() => {
+    let changed = false;
+    for (const target of entry.targets) {
+      if (!target.ok) continue;
+      const svc = SERVICES.find((s) => s.id === target.id);
+      try {
+        const url = views[target.id].getURL();
+        if (svc && isRememberedUrl(svc, url) && url !== target.url) {
+          target.url = url;
+          changed = true;
+        }
+      } catch { /* panel mezitím zmizel */ }
+    }
+    if (changed) { saveHistory(); renderHistory(); }
+  }, 4000);
+
   setTimeout(() => targets.forEach(refreshUsage), 3000);
   sendBtn.disabled = false;
-  if (results.every((r) => r.includes('✓'))) promptEl.value = '';
+  if (outcomes.every((o) => o.ok)) promptEl.value = '';
 }
 
 sendBtn.addEventListener('click', sendPrompt);
