@@ -120,6 +120,18 @@ function saveSettings() {
   localStorage.setItem('settings', JSON.stringify(settings));
 }
 
+// Diagnostický log do souboru (Nastavení → Obecné → Diagnostika).
+function diag(event, data = {}, level = 'info') {
+  try { window.desktop?.log?.(event, data, level); } catch { /* bez bridge */ }
+}
+window.addEventListener('error', (event) => {
+  diag('window-error', { message: event.message, source: event.filename }, 'error');
+});
+window.addEventListener('unhandledrejection', (event) => {
+  diag('unhandled-rejection',
+    { message: String(event.reason && event.reason.message || event.reason) }, 'error');
+});
+
 const panesEl = document.getElementById('panes');
 const usageState = {}; // id -> { percent, detail }
 const views = {};
@@ -520,6 +532,13 @@ window.addEventListener('keydown', (event) => {
   if (event.key === 'Escape' && !settingsBackdrop.hidden) setSettingsOpen(false);
 });
 applySettingsSection();
+document.getElementById('log-open')
+  .addEventListener('click', () => window.desktop?.openLog?.());
+document.getElementById('log-show')
+  .addEventListener('click', () => window.desktop?.showLogFolder?.());
+window.desktop?.getLogPath?.().then((logPath) => {
+  document.getElementById('log-path').textContent = logPath || '';
+}).catch(() => {});
 
 const orderLists = {
   ai: document.getElementById('order-list-ai'),
@@ -1457,14 +1476,28 @@ async function waitForAnswer(svc, promptText, before, token) {
     } catch {
       continue; // stránka naviguje, zkus znovu
     }
+    // Stavové texty panelu (hledání na webu, přerušený požadavek…)
+    // nejsou odpověď — bez filtru je štafeta předala dál jako příspěvek.
+    const statusLike = (block) => block.length < 160 &&
+      /^(požadavek byl přerušen|request interrupted|prohledáno na webu|searched the web|hledám na webu|searching the web|přemýšlím|přemýšlí|thinking|generuji|generating|čekám|waiting)/i
+        .test(block);
     const fresh = (data.blocks || []).filter((block) =>
-      !before.has(block) &&
+      !before.has(block) && !statusLike(block) &&
       !(block.length >= 12 && normalizedPrompt.includes(block.slice(0, 60))));
     const text = fresh.join('\n\n').trim();
     if (text.length >= 20 && !data.generating) {
       if (text === lastText) {
         stable++;
-        if (stable >= 2) return text;
+        if (stable >= 2) {
+          diag('relay-capture', {
+            service: svc.id,
+            waitMs: Date.now() - started,
+            blocks: fresh.length,
+            length: text.length,
+            preview: text.slice(0, 400),
+          });
+          return text;
+        }
       } else {
         lastText = text;
         stable = 0;
@@ -1475,6 +1508,12 @@ async function waitForAnswer(svc, promptText, before, token) {
     }
     if (!text && !data.generating && Date.now() - started > 120000) break;
   }
+  diag('relay-capture-failed', {
+    service: svc.id,
+    waitMs: Date.now() - started,
+    lastLength: lastText.length,
+    lastPreview: lastText.slice(0, 400),
+  }, 'warn');
   throw new Error(t('timeout'));
 }
 
@@ -1539,6 +1578,10 @@ async function runRelay(topic, targets) {
   sendBtn.disabled = true;
   relayStopBtn.hidden = false;
 
+  diag('relay-start', {
+    style, rounds, services: targets.map((svc) => svc.id),
+    topicLength: topic.length, topicPreview: topic.slice(0, 200),
+  });
   const entry = recordHistory('relay', topic,
     targets.map((svc) => ({ svc, ok: false, url: '' })),
     { relay: { style, rounds } });
@@ -1555,7 +1598,15 @@ async function runRelay(topic, targets) {
     } catch { /* snímek se nepovedl, diff bude od prázdna */ }
     const mode = used.has(svc.id) ? 'continue' : 'new';
     used.add(svc.id);
+    diag('relay-turn', {
+      service: svc.id, step, mode, promptLength: prompt.length,
+      snapshotBlocks: before.size,
+    });
     const result = await sendToService(svc, prompt, mode);
+    diag('send-result', {
+      service: svc.id, mode, ok: !!result.ok,
+      detail: result.detail, url: result.url, via: 'relay',
+    }, result.ok ? 'info' : 'warn');
     const target = entry.targets.find((t2) => t2.id === svc.id);
     if (target) {
       target.ok = !!result.ok;
@@ -1607,12 +1658,18 @@ async function runRelay(topic, targets) {
         prev = await turn(svc, 'argument', prompt);
       }
     }
+    diag('relay-done', { style, rounds });
     statusEl.textContent = t('relayDone');
     promptEl.value = '';
   } catch (err) {
     if (err && err.cancelled) {
+      diag('relay-cancelled', { style });
       statusEl.textContent = t('relayCancelled');
     } else {
+      diag('relay-failed', {
+        style, service: err && err.svc ? err.svc.id : null,
+        detail: (err && err.message) || String(err),
+      }, 'warn');
       statusEl.textContent = t('relayFailed', {
         name: err && err.svc ? err.svc.name : '?',
         detail: (err && err.message) || String(err),
@@ -1716,6 +1773,10 @@ async function continueConversation(source, target, btn) {
     const raw = await views[source.id].executeJavaScript(buildTranscriptScript());
     const data = typeof raw === 'string' ? JSON.parse(raw) : raw;
     let transcript = ((data && data.text) || '').trim();
+    diag('continue-extract', {
+      from: source.id, to: target.id, length: transcript.length,
+      preview: transcript.slice(0, 400),
+    });
     if (transcript.length < 20) {
       statusEl.textContent = t('conversationEmpty', { from: source.name });
       btn.textContent = originalLabel;
@@ -1737,6 +1798,11 @@ async function continueConversation(source, target, btn) {
     visible[target.id] = true;
     applyVisible();
     const result = await sendToService(target, prompt, 'new');
+    diag('send-result', {
+      service: target.id, mode: 'new', ok: !!result.ok,
+      detail: result.detail, url: result.url, via: 'continue',
+      from: source.id,
+    }, result.ok ? 'info' : 'warn');
     recordHistory('new',
       `${t('continueButton')}: ${source.name} → ${target.name}`,
       [{ svc: target, ok: !!result.ok, url: result.url || '' }]);
@@ -1788,6 +1854,13 @@ async function sendPrompt() {
       return { svc, ok: false, detail: err.message || String(err), url: '' };
     }
   }));
+  for (const outcome of outcomes) {
+    diag('send-result', {
+      service: outcome.svc.id, mode, ok: outcome.ok,
+      detail: outcome.detail, url: outcome.url, via: 'broadcast',
+      promptLength: text.length, promptPreview: text.slice(0, 200),
+    }, outcome.ok ? 'info' : 'warn');
+  }
   const results = outcomes.map((o) => `${o.svc.name} ${o.ok ? '✓' : '✗'} ${o.detail}`);
   statusEl.textContent = results.join(' · ');
 
@@ -1826,6 +1899,7 @@ window.addEventListener('keydown', (event) => {
 
 // Zkratky zachycené v hlavním procesu, když je fokus uvnitř webview.
 window.desktop?.onToggleService(toggleService);
+window.desktop?.onTogglePolymind?.(() => setPolymindOpen(!polymindOpen, true));
 
 // --- Využití limitů (bublina po najetí) -----------------------------------
 //
@@ -2258,4 +2332,3 @@ updateDismiss.addEventListener('click', () => {
 window.PolyMind = { SERVICES, buildInjectScript, buildUsageScript, setUsage, refreshUsage };
 
 applyVisible();
-applyComposer();

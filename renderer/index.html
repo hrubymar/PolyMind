@@ -86,6 +86,15 @@
               <label class="radio"><input type="radio" name="layout" value="rows"> <span data-i18n="rows">Rows</span></label>
               <label class="radio"><input type="radio" name="layout" value="grid"> <span data-i18n="grid">Squares (grid)</span></label>
             </div>
+            <div class="settings-group">
+              <h3 data-i18n="diagnostics">Diagnostics</h3>
+              <p class="settings-hint" data-i18n="logHint">When sending, relay or hand-over misbehaves, reproduce it and send this log file for analysis.</p>
+              <div class="log-actions">
+                <button id="log-open" data-i18n="openLog">Open log</button>
+                <button id="log-show" data-i18n="showLogFolder">Show in folder</button>
+              </div>
+              <p class="settings-hint" id="log-path"></p>
+            </div>
           </div>
           <div class="settings-panel" data-section-panel="ai" hidden>
             <div class="settings-group">

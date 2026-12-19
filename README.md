@@ -55,6 +55,15 @@ weby běží v plnohodnotném Chromiu a přihlášení zůstává uložené
   nebo přepínač přes celou obrazovku; když není vidět ani jeden dev
   panel, logický oddělovač v liště zmizí) a **Aktualizace** (verze,
   ruční kontrola). Zavře se křížkem, kliknutím mimo nebo Esc.
+- Diagnostika: aplikace píše log do souboru `polymind.log` v datovém
+  adresáři (Nastavení → Obecné → Diagnostika: Otevřít log / Zobrazit ve
+  složce, cesta je tam vypsaná). Zapisuje start aplikace, výsledky
+  odeslání (broadcast/štafeta/Pokračuj), zachycené odpovědi štafety
+  a chyby panelů; soubor se při 2 MB rotuje. Obsahuje krátké úryvky
+  promptů a odpovědí — před odesláním k analýze si ho projdi.
+  Panely na pozadí neusínají (vypnutý background throttling)
+  a notifikace z panelů jsou povolené, takže žádosti o schválení
+  a notifikace se mají objevit hned, ne až po refreshi panelu.
 - Azure DevOps panel jde přes přihlašovací vstup
   `app.vssps.visualstudio.com/_signin`, který po přihlášení vrátí na
   https://dev.azure.com/ — samotné dev.azure.com nepřihlášeného

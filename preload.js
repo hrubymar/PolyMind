@@ -11,4 +11,9 @@ contextBridge.exposeInMainWorld('desktop', {
   usageTooltipShow: (payload) => ipcRenderer.send('usage-tooltip:show', payload),
   usageTooltipHide: () => ipcRenderer.send('usage-tooltip:hide'),
   onUpdateStatus: (callback) => ipcRenderer.on('update:status', (_e, status) => callback(status)),
+  onTogglePolymind: (callback) => ipcRenderer.on('toggle-polymind', () => callback()),
+  log: (event, data, level) => ipcRenderer.send('log:write', { event, data, level }),
+  getLogPath: () => ipcRenderer.invoke('log:path'),
+  openLog: () => ipcRenderer.invoke('log:open'),
+  showLogFolder: () => ipcRenderer.invoke('log:show'),
 });

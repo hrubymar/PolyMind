@@ -1,4 +1,5 @@
 const { app, BrowserWindow, ipcMain, shell, screen } = require('electron');
+const fs = require('node:fs');
 const path = require('node:path');
 const { createUpdater } = require('./updater');
 
@@ -6,6 +7,39 @@ const { createUpdater } = require('./updater');
 // userData zůstává v původním adresáři MyAIClient.
 app.setPath('userData', path.join(app.getPath('appData'), 'MyAIClient'));
 const { windowOpenAction } = require('./nav');
+
+// --- Diagnostický log -------------------------------------------------------
+// JSON řádky v userData/polymind.log, aby šel soubor poslat k analýze,
+// když odesílání/štafeta/přenos konverzace nefunguje. Rotace při 2 MB.
+const logPath = path.join(app.getPath('userData'), 'polymind.log');
+function sanitizeLogValue(value) {
+  if (typeof value === 'string') return value.slice(0, 1000);
+  if (typeof value === 'number' || typeof value === 'boolean' || value == null) {
+    return value;
+  }
+  try {
+    return JSON.parse(JSON.stringify(value).slice(0, 4000));
+  } catch {
+    return String(value).slice(0, 1000);
+  }
+}
+function writeLog(level, event, data = {}) {
+  try {
+    fs.mkdirSync(path.dirname(logPath), { recursive: true });
+    try {
+      if (fs.statSync(logPath).size > 2 * 1024 * 1024) {
+        fs.renameSync(logPath, `${logPath}.old`);
+      }
+    } catch { /* log zatím neexistuje */ }
+    const entry = { at: new Date().toISOString(), level, event };
+    if (data && typeof data === 'object') {
+      for (const [key, value] of Object.entries(data)) {
+        entry[key] = sanitizeLogValue(value);
+      }
+    }
+    fs.appendFileSync(logPath, `${JSON.stringify(entry)}\n`);
+  } catch { /* logování nesmí shodit aplikaci */ }
+}
 
 
 function createWindow() {
@@ -23,6 +57,10 @@ function createWindow() {
       nodeIntegration: false,
       sandbox: true,
       webviewTag: true,
+      // Bez throttlingu na pozadí: jinak panely v neaktivním okně
+      // zpomalují časovače a notifikace i žádosti o schválení
+      // (třeba v Muse) se objeví až po ručním refreshi panelu.
+      backgroundThrottling: false,
     },
   });
 
@@ -31,6 +69,12 @@ function createWindow() {
 }
 
 app.whenReady().then(() => {
+  writeLog('info', 'app-start', {
+    version: app.getVersion(),
+    platform: process.platform,
+    electron: process.versions.electron,
+    packaged: app.isPackaged,
+  });
   const win = createWindow();
 
   // Bublina s využitím limitu: samostatné průhledné okno nad panely
@@ -102,6 +146,15 @@ app.whenReady().then(() => {
     },
   });
   ipcMain.handle('app:version', () => app.getVersion());
+  ipcMain.on('log:write', (_e, payload) => {
+    if (!payload || typeof payload.event !== 'string') return;
+    writeLog(payload.level || 'info', payload.event.slice(0, 80), payload.data);
+  });
+  ipcMain.handle('log:path', () => logPath);
+  ipcMain.handle('log:open', () => shell.openPath(logPath));
+  ipcMain.handle('log:show', () => {
+    shell.showItemInFolder(logPath);
+  });
   ipcMain.handle('app:open-external', (_e, url) => {
     // Jen odkazy, které aplikace sama nabízí.
     if (url === 'https://ko-fi.com/hrubymar') return shell.openExternal(url);
@@ -130,6 +183,40 @@ app.whenReady().then(() => {
     contents.setUserAgent(
       contents.getUserAgent().replace(/\sElectron\/[\d.]+/, ''),
     );
+
+    // Panel nesmí na pozadí usínat: notifikace a žádosti o schválení
+    // se mají objevit hned, ne až po refreshi.
+    contents.setBackgroundThrottling(false);
+    const ses = contents.session;
+    if (!ses.__polymindPermissions) {
+      ses.__polymindPermissions = true;
+      const allowed = ['notifications', 'fullscreen', 'clipboard-sanitized-write'];
+      ses.setPermissionRequestHandler((_wc, permission, callback) => {
+        const grant = allowed.includes(permission);
+        writeLog('info', 'permission-request', { permission, grant });
+        callback(grant);
+      });
+      ses.setPermissionCheckHandler((_wc, permission) => allowed.includes(permission));
+    }
+    contents.on('did-fail-load', (_e, code, description, url, isMainFrame) => {
+      if (isMainFrame) {
+        writeLog('warn', 'panel-load-failed', { code, description, url });
+      }
+    });
+    contents.on('render-process-gone', (_e, details) => {
+      writeLog('error', 'panel-gone', { reason: details.reason, url: contents.getURL() });
+    });
+    contents.on('unresponsive', () => {
+      writeLog('warn', 'panel-unresponsive', { url: contents.getURL() });
+    });
+    contents.on('console-message', (_e, level, message, _line, sourceId) => {
+      if (level >= 2) {
+        writeLog(level >= 3 ? 'error' : 'warn', 'panel-console', {
+          message: String(message).slice(0, 500),
+          source: String(sourceId || '').slice(0, 200),
+        });
+      }
+    });
 
     contents.setWindowOpenHandler(({ url }) => {
       const action = windowOpenAction(url);
@@ -163,7 +250,10 @@ app.whenReady().then(() => {
     contents.on('before-input-event', (event, input) => {
       if (input.type !== 'keyDown') return;
       const mod = input.control || input.meta;
-      if (mod && ['1', '2', '3', '4', '5', '6', '7', '8', '9'].includes(input.key)) {
+      if (mod && input.key === '0') {
+        event.preventDefault();
+        win.webContents.send('toggle-polymind');
+      } else if (mod && ['1', '2', '3', '4', '5', '6', '7', '8', '9'].includes(input.key)) {
         event.preventDefault();
         win.webContents.send('toggle-service', Number(input.key) - 1);
       } else if (input.key === 'F5' || (mod && input.key.toLowerCase() === 'r')) {
