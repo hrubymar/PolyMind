@@ -86,6 +86,7 @@ const settings = loadState('settings', {
   layout: 'columns', // 'columns' | 'rows' | 'grid'
   pillBehavior: 'toggle', // 'toggle' = více panelů, 'tabs' = jeden panel jako tab
   language: 'auto', // 'auto' = podle systému, jinak kód z i18n.js
+  autoRefreshMuse: true, // obnovovat nečinný Muse panel (notifikace/schválení)
 });
 // Migrace pořadí: uložené pořadí zachovat, nové AI přidat na konec.
 const savedOrder = Array.isArray(settings.order)
@@ -136,6 +137,7 @@ const panesEl = document.getElementById('panes');
 const usageState = {}; // id -> { percent, detail }
 const views = {};
 const panes = {};
+let lastMuseLoadAt = Date.now();
 const showBoxes = {};
 const sendBoxes = {};
 
@@ -196,6 +198,9 @@ for (const svc of SERVICES) {
   };
   view.addEventListener('did-navigate', rememberUrl);
   view.addEventListener('did-navigate-in-page', rememberUrl);
+  if (svc.id === 'muse') {
+    view.addEventListener('did-finish-load', () => { lastMuseLoadAt = Date.now(); });
+  }
 
   pane.querySelectorAll('[data-act]').forEach((btn) => {
     btn.addEventListener('click', () => {
@@ -539,6 +544,13 @@ document.getElementById('log-show')
 window.desktop?.getLogPath?.().then((logPath) => {
   document.getElementById('log-path').textContent = logPath || '';
 }).catch(() => {});
+const autoRefreshMuseBox = document.getElementById('auto-refresh-muse');
+autoRefreshMuseBox.checked = settings.autoRefreshMuse !== false;
+autoRefreshMuseBox.addEventListener('change', () => {
+  settings.autoRefreshMuse = autoRefreshMuseBox.checked;
+  saveSettings();
+  diag('auto-refresh-muse-setting', { enabled: settings.autoRefreshMuse });
+});
 
 const orderLists = {
   ai: document.getElementById('order-list-ai'),
@@ -2364,3 +2376,52 @@ updateDismiss.addEventListener('click', () => {
 window.PolyMind = { SERVICES, buildInjectScript, buildUsageScript, setUsage, refreshUsage };
 
 applyVisible();
+
+// --- Živost Muse panelu ----------------------------------------------------
+// Realtime spojení Muse webu v panelu občas utichne a notifikace i
+// žádosti o schválení se objeví až po ručním refreshi. Každou minutu
+// proto panelu pošleme keepalive události a nečinný panel (bez konceptu,
+// bez běžící odpovědi, bez fokusu) po 10 minutách sami obnovíme.
+setInterval(async () => {
+  const view = views.muse;
+  if (!view) return;
+  try {
+    await view.executeJavaScript(`(() => {
+      window.dispatchEvent(new Event('online'));
+      document.dispatchEvent(new Event('visibilitychange'));
+      window.dispatchEvent(new Event('focus'));
+      return true;
+    })()`);
+  } catch { /* panel se načítá */ }
+  if (settings.autoRefreshMuse === false) return;
+  if (Date.now() - lastMuseLoadAt < 10 * 60 * 1000) return;
+  if (document.activeElement === view) return;
+  try {
+    const raw = await view.executeJavaScript(`(() => {
+      const inputs = [...document.querySelectorAll(
+        'textarea, [contenteditable], div[role="textbox"]')];
+      const draft = inputs.some((el) => {
+        const value = el.value !== undefined ? el.value : el.textContent || '';
+        return value.trim().length > 0;
+      });
+      const generating = [...document.querySelectorAll('button, [role="button"]')]
+        .some((b) => {
+          const r = b.getBoundingClientRect();
+          if (r.width === 0 || r.height === 0) return false;
+          const label = ((b.getAttribute('aria-label') || '') + ' ' +
+            (b.title || '') + ' ' + (b.textContent || '')).toLowerCase();
+          return /stop|zastavit|přerušit/.test(label);
+        });
+      return JSON.stringify({ draft, generating });
+    })()`);
+    const state = typeof raw === 'string' ? JSON.parse(raw) : raw;
+    if (state.draft || state.generating) return;
+  } catch {
+    return; // stav nejde ověřit, neriskovat obnovení
+  }
+  diag('muse-auto-refresh', {
+    idleMinutes: Math.round((Date.now() - lastMuseLoadAt) / 60000),
+  });
+  lastMuseLoadAt = Date.now();
+  view.reload();
+}, 60 * 1000);

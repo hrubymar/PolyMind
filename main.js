@@ -6,6 +6,18 @@ const { createUpdater } = require('./updater');
 // Přejmenování na PolyMind nesmí zahodit přihlášení a nastavení:
 // userData zůstává v původním adresáři MyAIClient.
 app.setPath('userData', path.join(app.getPath('appData'), 'MyAIClient'));
+
+// Panely nesmí usínat ani při překrytém/neaktivním okně: jinak se
+// realtime spojení (notifikace, žádosti o schválení v Muse) utrhne
+// a nové události se objeví až po ručním refreshi panelu.
+for (const flag of [
+  'disable-background-timer-throttling',
+  'disable-backgrounding-occluded-windows',
+  'disable-renderer-backgrounding',
+]) {
+  app.commandLine.appendSwitch(flag);
+}
+app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion');
 const { windowOpenAction } = require('./nav');
 
 // --- Diagnostický log -------------------------------------------------------
