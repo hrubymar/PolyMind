@@ -609,10 +609,43 @@ function buildInjectScript(text, serviceId) {
           });
       const isAttach = (b) => /příloh|attach|file|soubor|fot|photo|image|obrázek/.test(labelOf(b));
       const clickDirectNewChat = () => {
-        const btn = allButtons().find((b) => !isAttach(b) &&
-          /new (side )?chat|nový (postranní )?chat|postranní chat|side chat|new conversation|nová konverzace|vytvořit chat|create chat/.test(labelOf(b)));
-        if (btn) { btn.click(); return labelOf(btn); }
+        // I skryté tlačítko (objevuje se až po najetí na řádek) jde
+        // kliknout; nadpis „Postranní chaty“ a jeho možnosti vynechat.
+        const candidates = [...document.querySelectorAll(
+          'button, a, [role="button"], [role="menuitem"]')]
+          .filter((b) => !isAttach(b))
+          .filter((b) => {
+            const label = labelOf(b);
+            if (/^postranní chaty|^side chats|možnosti|options/.test(label)) return false;
+            return /nový postranní chat|new side chat|nový chat|new chat|nová konverzace|new conversation|vytvořit chat|create chat/.test(label);
+          })
+          .sort((a, b) => {
+            const ra = a.getBoundingClientRect();
+            const rb = b.getBoundingClientRect();
+            return (rb.width > 0) - (ra.width > 0);
+          });
+        const btn = candidates[0];
+        if (btn) { btn.click(); return labelOf(btn).slice(0, 40); }
         return '';
+      };
+      const hoverSideChatsRow = () => {
+        const heading = [...document.querySelectorAll('*')].find((el) =>
+          el.children.length === 0 &&
+          /^(postranní chaty|side chats)$/.test((el.textContent || '').trim().toLowerCase()));
+        if (!heading) return;
+        let row = heading;
+        for (let i = 0; i < 6 && row.parentElement; i++) {
+          row = row.parentElement;
+          const r = row.getBoundingClientRect();
+          if (r.width >= 150 && r.height <= 60) {
+            for (const type of ['pointerover', 'mouseover', 'pointerenter', 'mouseenter', 'mousemove']) {
+              row.dispatchEvent(new MouseEvent(type, {
+                bubbles: true, clientX: r.right - 18, clientY: r.top + r.height / 2,
+              }));
+            }
+            return;
+          }
+        }
       };
       // Tlačítko + vpravo v řádku „Postranní chaty“ / „Side chats“
       // (ikonové, bez popisku — podle screenshotu z ostrého provozu).
@@ -659,11 +692,18 @@ function buildInjectScript(text, serviceId) {
       };
       const urlBefore = location.href;
       const desktopLayout = window.innerWidth >= 900;
-      let clicked = clickDirectNewChat() || clickSideChatsPlus();
+      let clicked = '';
+      for (let attempt = 0; attempt < 12 && !clicked; attempt++) {
+        hoverSideChatsRow();
+        clicked = clickDirectNewChat() || clickSideChatsPlus();
+        if (!clicked) await sleep(700);
+      }
       if (clicked) {
         await sleep(1200);
-        const menuClicked = clickDirectNewChat();
-        if (menuClicked) clicked += ' > ' + menuClicked;
+        if (!/nový postranní chat|new side chat|nový chat|new chat/.test(clicked)) {
+          const menuClicked = clickDirectNewChat();
+          if (menuClicked) clicked += ' > ' + menuClicked;
+        }
         await sleep(600);
       }
       if (!clicked && desktopLayout) {
