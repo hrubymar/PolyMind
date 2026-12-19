@@ -9,7 +9,26 @@
 <body>
   <header id="toolbar">
     <div class="brand" title="PolyMind — Many minds, one workspace">
-      <span class="orb"></span>
+      <svg class="orb" viewBox="0 0 48 48" aria-hidden="true">
+        <defs>
+          <linearGradient id="brain-grad" x1="0" y1="0" x2="1" y2="0">
+            <stop offset="0" stop-color="#7dd3fc"/>
+            <stop offset=".5" stop-color="#c4b5fd"/>
+            <stop offset="1" stop-color="#f9a8d4"/>
+          </linearGradient>
+        </defs>
+        <ellipse cx="24" cy="24" rx="21" ry="8" fill="none" stroke="#22d3ee" stroke-width="2.4" transform="rotate(-24 24 24)"/>
+        <ellipse cx="24" cy="24" rx="21" ry="8" fill="none" stroke="#a78bfa" stroke-width="2.4" transform="rotate(36 24 24)"/>
+        <ellipse cx="24" cy="24" rx="21" ry="8" fill="none" stroke="#f472b6" stroke-width="2.4" transform="rotate(93 24 24)"/>
+        <g fill="url(#brain-grad)">
+          <circle cx="17.5" cy="20" r="6.5"/><circle cx="30.5" cy="20" r="6.5"/>
+          <circle cx="20" cy="15.5" r="5.5"/><circle cx="28" cy="15.5" r="5.5"/>
+          <circle cx="16.5" cy="26.5" r="5.5"/><circle cx="31.5" cy="26.5" r="5.5"/>
+          <circle cx="24" cy="22" r="8"/>
+        </g>
+        <path d="M24 13c1.2 3-1.2 5 0 8s-1.2 5 0 8" fill="none" stroke="#1e1b4b" stroke-width="1.6" stroke-linecap="round"/>
+        <path d="M17 19c1.8-1.6 4-1.4 5.4.4M31 19c-1.8-1.6-4-1.4-5.4.4M17.5 26c1.6-1.8 4-2 5.6-.6M30.5 26c-1.6-1.8-4-2-5.6-.6" fill="none" stroke="#1e1b4b" stroke-width="1.4" stroke-linecap="round" opacity=".65"/>
+      </svg>
       <span class="brand-name">Poly<span>Mind</span></span>
     </div>
     <div id="show-toggles" role="group" aria-label="Zobrazené služby"></div>

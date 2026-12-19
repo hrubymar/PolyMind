@@ -37,22 +37,9 @@ body { display: flex; flex-direction: column; }
 
 .brand { display: inline-flex; align-items: center; gap: 9px; margin-right: 2px; }
 .orb {
-  width: 26px; height: 26px;
-  border-radius: 50%;
-  background: radial-gradient(circle at 38% 36%, #fff 0%, #7dd3fc 34%, #2563eb 72%, #1e1b4b 100%);
-  box-shadow:
-    0 0 0 2px rgba(34, 211, 238, .35),
-    0 0 14px rgba(56, 189, 248, .75),
-    0 0 30px rgba(167, 139, 250, .45);
-  position: relative;
-}
-.orb::after {
-  content: "";
-  position: absolute;
-  inset: -6px -9px;
-  border: 1.5px solid rgba(244, 114, 182, .8);
-  border-radius: 50%;
-  transform: rotate(-24deg) scaleY(.42);
+  width: 34px; height: 34px;
+  filter: drop-shadow(0 0 6px rgba(56, 189, 248, .55));
+  flex: none;
 }
 .brand-name { font-size: 16px; font-weight: 750; letter-spacing: .01em; white-space: nowrap; }
 .brand-name span {

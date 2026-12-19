@@ -1,8 +1,7 @@
 // Vygeneruje build/icon.png (512×512) jen s pomocí Node.js, bez závislostí.
 //
-// Motiv: „orbitální jádro“ — zářící jádro uprostřed a tři barevné
-// orbity s uzly kolem něj, jako několik AI kroužících kolem jednoho
-// okna. Kresleno přes vzdálenostní funkce (SDF) s 2× supersamplingem,
+// Motiv: mozek uprostřed a tři barevné orbity s uzly kolem něj —
+// mnoho myslí (PolyMind) kroužících kolem jednoho okna. Kresleno přes vzdálenostní funkce (SDF) s 2× supersamplingem,
 // takže hrany jsou hladké i v malé velikosti v docku/taskbaru.
 const fs = require('node:fs');
 const path = require('node:path');
@@ -107,16 +106,58 @@ for (let y = 0; y < W; y++) {
       blend(x, y, [255, 255, 255], falloff(d - orbit.nodeR * 0.42 * W, 2 * SS) * bgAlpha);
     }
 
-    // Jádro: gradientní koule s čtyřcípou jiskrou.
-    const coreR = 0.108 * W;
-    const coreDist = distC * W;
-    blend(x, y, [56, 189, 248], Math.exp(-(coreDist * coreDist) / (2 * (52 * SS) ** 2)) * 0.55 * bgAlpha);
-    const coreT = clamp01(distC / 0.108);
-    const coreColor = mix(CORE_A, CORE_B, Math.pow(coreT, 1.4));
-    blend(x, y, coreColor, falloff(coreDist - coreR, 2.4 * SS) * bgAlpha);
-    // Jiskra: |x|^p + |y|^p tvar.
-    const spark = Math.pow(Math.abs(px) / 0.034, 1.6) + Math.pow(Math.abs(py) / 0.034, 1.6);
-    blend(x, y, [30, 58, 138], falloff((spark - 1) * 0.05 * W, 2 * SS) * 0.85 * bgAlpha);
+    // Mozek: sjednocení laloků (kruhů), gradient azurová→fialová→růžová,
+    // středová rýha a závity jako tmavé oblouky.
+    const lobes = [
+      [-0.088, -0.042, 0.076], [-0.038, -0.086, 0.070],
+      [0.038, -0.086, 0.070], [0.088, -0.042, 0.076],
+      [-0.098, 0.032, 0.064], [0.098, 0.032, 0.064],
+      [-0.052, 0.078, 0.058], [0.052, 0.078, 0.058],
+      [0, -0.01, 0.095],
+    ];
+    let brainDist = Infinity;
+    for (const [lx, ly, lr] of lobes) {
+      brainDist = Math.min(brainDist, Math.hypot(px - lx, py - ly) - lr);
+    }
+    const brainDistPx = brainDist * W;
+    blend(x, y, [167, 139, 250],
+      Math.exp(-(Math.max(brainDistPx, 0) ** 2) / (2 * (26 * SS) ** 2)) * 0.5 * bgAlpha);
+    const gradT = clamp01((px + 0.16) / 0.32);
+    const brainColor = gradT < 0.5
+      ? mix([125, 211, 252], [196, 181, 253], gradT * 2)
+      : mix([196, 181, 253], [249, 168, 212], (gradT - 0.5) * 2);
+    const brainAlpha = falloff(brainDistPx, 2.4 * SS);
+    blend(x, y, brainColor, brainAlpha * bgAlpha);
+    if (brainAlpha > 0) {
+      const dark = [30, 27, 75];
+      // Středová rýha mezi hemisférami (lehce zvlněná).
+      const fissureX = 0.005 * Math.sin(py * 55);
+      const fissure = falloff(Math.abs(px - fissureX) * W - 2.6 * SS, 2 * SS);
+      blend(x, y, dark, fissure * 0.75 * brainAlpha * bgAlpha);
+      // Závity: krátké oblouky v obou hemisférách.
+      const gyri = [
+        [-0.075, -0.055, 0.038, 0.4, 2.6], [-0.045, 0.005, 0.042, 2.8, 5.2],
+        [-0.085, 0.055, 0.034, 3.4, 5.6], [-0.03, -0.095, 0.03, 0.2, 2.2],
+        [0.075, -0.055, 0.038, 0.5, 2.7], [0.045, 0.005, 0.042, 1.1, 3.5],
+        [0.085, 0.055, 0.034, 3.7, 5.9], [0.03, -0.095, 0.03, 0.9, 2.9],
+        [-0.055, 0.085, 0.028, 3.2, 5.4], [0.055, 0.085, 0.028, 3.9, 6.1],
+      ];
+      for (const [gx, gy, gr, a0, a1] of gyri) {
+        const dx = px - gx, dy = py - gy;
+        let ang = Math.atan2(dy, dx);
+        if (ang < 0) ang += Math.PI * 2;
+        let d;
+        if (ang >= a0 && ang <= a1) {
+          d = Math.abs(Math.hypot(dx, dy) - gr);
+        } else {
+          d = Math.min(
+            Math.hypot(px - (gx + gr * Math.cos(a0)), py - (gy + gr * Math.sin(a0))),
+            Math.hypot(px - (gx + gr * Math.cos(a1)), py - (gy + gr * Math.sin(a1))));
+        }
+        blend(x, y, dark,
+          falloff(d * W - 2.2 * SS, 2 * SS) * 0.55 * brainAlpha * bgAlpha);
+      }
+    }
   }
 }
 
