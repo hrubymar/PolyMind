@@ -62,6 +62,16 @@ let relayRounds = Math.min(10, Math.max(1,
   parseInt(localStorage.getItem('relayRounds') || '2', 10) || 2));
 // Historie broadcastů: [{ id, at, mode, prompt, targets: [{id, ok, url}] }]
 let sendHistory = [];
+// Rozbalené podkonverzace v historii; výchozí stav je sbalený.
+const expandedHistory = new Set((() => {
+  try {
+    const parsed = JSON.parse(localStorage.getItem('expandedHistory') || '[]');
+    return Array.isArray(parsed) ? parsed : [];
+  } catch { return []; }
+})());
+function saveExpandedHistory() {
+  localStorage.setItem('expandedHistory', JSON.stringify([...expandedHistory]));
+}
 try {
   const parsed = JSON.parse(localStorage.getItem('sendHistory') || '[]');
   if (Array.isArray(parsed)) {
@@ -885,8 +895,23 @@ function renderHistory() {
     });
 
     row.append(meta, prompt);
-    // Navazující zprávy spojené konverzace (follow-upy i tahy štafety).
-    for (const followUp of entry.followUps || []) {
+    // Navazující zprávy spojené konverzace (follow-upy i tahy štafety)
+    // jsou výchozí sbalené; rozbalí je tlačítko pod promptem.
+    const followUps = entry.followUps || [];
+    const expanded = expandedHistory.has(entry.id) || !!query;
+    if (followUps.length) {
+      const toggleBtn = document.createElement('button');
+      toggleBtn.className = 'history-toggle';
+      toggleBtn.textContent = `${expanded ? '▾' : '▸'} ${t('followUps', { count: followUps.length })}`;
+      toggleBtn.addEventListener('click', () => {
+        if (expandedHistory.has(entry.id)) expandedHistory.delete(entry.id);
+        else expandedHistory.add(entry.id);
+        saveExpandedHistory();
+        renderHistory();
+      });
+      row.appendChild(toggleBtn);
+    }
+    for (const followUp of expanded ? followUps : []) {
       const sub = document.createElement('div');
       sub.className = 'history-followup';
       const subWhen = new Date(followUp.at);
@@ -1202,12 +1227,14 @@ function buildInjectScript(text, serviceId, mode = 'new') {
       let score = -1;
       if (/send|odeslat|submit|spustit|start|run|create|vytvořit|ask|zeptat/.test(label)) score = 100;
       else if (b.type === 'submit') score = 60;
-      else if (!label && Math.abs(r.top - inputRect.top) < 120 &&
-               r.left > inputRect.left + inputRect.width / 2) score = 30;
+      else if (!label && r.left > inputRect.left + inputRect.width / 2 &&
+               r.top > inputRect.top - 40 && r.top < inputRect.bottom + 80) score = 50;
       if (score >= 0) {
-        score -= Math.hypot(r.left - inputRect.right, r.top - inputRect.top) / 100;
+        // Odesílací tlačítko bývá v pravém dolním rohu vstupu (DeepSeek:
+        // modrý kruh vpravo dole); příloha a přepínače jsou dál od rohu.
+        score -= Math.hypot(r.right - inputRect.right, r.bottom - inputRect.bottom) / 10;
       }
-      return { b, score, r };
+      return { b, score, r, label };
     }).filter((c) => c.score >= 0).sort((a, b) => b.score - a.score);
     const best = scored[0];
     return JSON.stringify({
@@ -1218,6 +1245,7 @@ function buildInjectScript(text, serviceId, mode = 'new') {
       button: best ? {
         x: Math.round(best.r.left + best.r.width / 2),
         y: Math.round(best.r.top + best.r.height / 2),
+        label: best.label.slice(0, 60),
       } : null,
     });
   })()`;
@@ -1274,6 +1302,24 @@ function buildSendScript() {
       return /send|odeslat|submit|spustit|start|run/.test(label);
     });
     if (btn) { btn.click(); return JSON.stringify('click'); }
+    const field = [...document.querySelectorAll(
+      'textarea, [contenteditable], div[role="textbox"]')]
+      .filter((el) => el.getBoundingClientRect().width > 80)
+      .sort((a, b) => b.getBoundingClientRect().width -
+        a.getBoundingClientRect().width)[0];
+    if (field) {
+      const fr = field.getBoundingClientRect();
+      const corner = buttons
+        .map((b) => ({ b, r: b.getBoundingClientRect() }))
+        .filter(({ b, r }) => r.width > 10 && r.width < 80 && r.height < 80 &&
+          r.left > fr.left + fr.width / 2 && r.top > fr.top - 40 &&
+          r.top < fr.bottom + 80 &&
+          !((b.getAttribute('aria-label') || '') + (b.textContent || '')).trim())
+        .sort((a, b) =>
+          Math.hypot(a.r.right - fr.right, a.r.bottom - fr.bottom) -
+          Math.hypot(b.r.right - fr.right, b.r.bottom - fr.bottom))[0];
+      if (corner) { corner.b.click(); return JSON.stringify('corner-click'); }
+    }
     const input = document.activeElement;
     if (input) {
       for (const type of ['keydown', 'keypress', 'keyup']) {
@@ -1349,7 +1395,26 @@ async function sendToService(svc, text, mode = 'new') {
   await sleep(600);
   if (await checkSent()) return { ok: true, detail: t('sent') + (filled.debug ? ` (${filled.debug})` : ''), url: currentUrl() };
 
+  // Enter jako první pokus a po refokusu vstupu: klik na špatné tlačítko
+  // (příloha, přepínač) jinak sebere fokus a Enter pak nikam nejde —
+  // přesně tak se zasekla debata u DeepSeeku.
   const attempts = [];
+  attempts.push(['enter', async () => {
+    try {
+      await view.executeJavaScript(`(() => {
+        const field = [...document.querySelectorAll(
+          'textarea, [contenteditable], div[role="textbox"]')]
+          .filter((el) => el.getBoundingClientRect().width > 80)
+          .sort((a, b) => b.getBoundingClientRect().width -
+            a.getBoundingClientRect().width)[0];
+        if (field) field.focus();
+        return true;
+      })()`);
+    } catch { /* fokus zkusíme i tak */ }
+    view.focus();
+    view.sendInputEvent({ type: 'keyDown', keyCode: 'Enter' });
+    view.sendInputEvent({ type: 'keyUp', keyCode: 'Enter' });
+  }]);
   if (filled.button) {
     attempts.push(['click', () => {
       view.focus();
@@ -1359,11 +1424,6 @@ async function sendToService(svc, text, mode = 'new') {
         y: filled.button.y, button: 'left', clickCount: 1 });
     }]);
   }
-  attempts.push(['enter', () => {
-    view.focus();
-    view.sendInputEvent({ type: 'keyDown', keyCode: 'Enter' });
-    view.sendInputEvent({ type: 'keyUp', keyCode: 'Enter' });
-  }]);
   attempts.push(['script', async () => {
     await view.executeJavaScript(buildSendScript());
   }]);
@@ -1375,16 +1435,29 @@ async function sendToService(svc, text, mode = 'new') {
       modifiers: ['control'] });
   }]);
   let lastError = null;
+  const tried = [];
   for (const [name, attempt] of attempts) {
     try {
       await attempt();
     } catch (err) {
       lastError = `${name}: ${err.message || err}`;
+      tried.push(`${name}:error`);
       continue;
     }
     await sleep(900);
-    if (await checkSent()) return { ok: true, detail: t('sent') + (filled.debug ? ` (${filled.debug})` : ''), url: currentUrl() };
+    const sentNow = await checkSent();
+    tried.push(`${name}:${sentNow ? 'ok' : 'no'}`);
+    if (sentNow) {
+      diag('send-attempts', {
+        service: svc.id, mode, tried,
+        button: filled.button || null,
+      });
+      return { ok: true, detail: t('sent') + (filled.debug ? ` (${filled.debug})` : ''), url: currentUrl() };
+    }
   }
+  diag('send-attempts', {
+    service: svc.id, mode, tried, button: filled.button || null,
+  }, 'warn');
   return {
     ok: false,
     detail: t('filledNotSent') + (lastError ? ` (${lastError})` : ''),
@@ -1478,6 +1551,20 @@ function buildExtractScript() {
     if (!els.length) {
       els = [...document.querySelectorAll('p, li, pre, h1, h2, h3, h4, blockquote, td, th')];
     }
+    // Některé weby (Kimi) mají odstavce v div/span, ne v <p>: přidat
+    // listové textové bloky, jinak zachycení vidí jen nadpisy.
+    const inlineTags = new Set(['A', 'STRONG', 'EM', 'CODE', 'SPAN', 'BR', 'B', 'I', 'SUP', 'SUB']);
+    const leaf = [...document.querySelectorAll('main div, main span, [role="main"] div')]
+      .filter((el) => {
+        if (el.closest('nav, aside, header, footer, button, [role="navigation"]')) return false;
+        if (el.querySelector('textarea, [contenteditable], input, button')) return false;
+        if ([...el.children].some((child) => !inlineTags.has(child.tagName))) return false;
+        const text = (el.innerText || el.textContent || '').trim();
+        return text.length >= 40;
+      });
+    els = [...els, ...leaf]
+      .sort((a, b) => (a.compareDocumentPosition(b) &
+        Node.DOCUMENT_POSITION_FOLLOWING) ? -1 : 1);
     for (const el of els) {
       if (el.closest('nav, aside, header, footer, button, [role="navigation"]')) continue;
       if (el.tagName === 'LI' && el.querySelector('p')) continue;
@@ -1485,6 +1572,8 @@ function buildExtractScript() {
       if (r.width === 0 || r.height === 0) continue;
       const text = (el.innerText || el.textContent || '').trim().replace(/\\s+/g, ' ');
       if (!text || seen.has(text)) continue;
+      // Blok obsažený v už zařazeném (nebo naopak) nepřidávat dvakrát.
+      if (blocks.some((kept) => kept.includes(text) || text.includes(kept))) continue;
       seen.add(text);
       blocks.push(text.slice(0, 6000));
     }
@@ -1493,7 +1582,8 @@ function buildExtractScript() {
         const r = b.getBoundingClientRect();
         if (r.width === 0 || r.height === 0) return false;
         const label = ((b.getAttribute('aria-label') || '') + ' ' +
-          (b.title || '') + ' ' + (b.textContent || '')).toLowerCase();
+          (b.title || '') + ' ' + (b.textContent || '') + ' ' +
+          (typeof b.className === 'string' ? b.className : '')).toLowerCase();
         return /stop|zastavit|přerušit|arrêter|detener|parar|остановить/.test(label);
       });
     return JSON.stringify({ blocks: blocks.slice(-160), generating });
@@ -1532,7 +1622,9 @@ async function waitForAnswer(svc, promptText, before, token) {
     if (text.length >= 20 && !data.generating) {
       if (text === lastText) {
         stable++;
-        if (stable >= 2) {
+        // 4 stejné polly = 6 s klidu: kratší ustálení zachytilo u Kimi
+        // jen začátek odpovědi během pauzy v generování.
+        if (stable >= 4) {
           diag('relay-capture', {
             service: svc.id,
             waitMs: Date.now() - started,

@@ -36,7 +36,8 @@ weby běží v plnohodnotném Chromiu a přihlášení zůstává uložené
   konverzací včetně režimu, cílových AI a adres vzniklých konverzací:
   navazující zprávy v režimu Pokračovat se stejnými AI se neukládají
   jako nová historie, ale zařadí se pod spojenou konverzaci. V historii
-  jde hledat (i v navazujících zprávách), prompt znovu použít a celou
+  jsou výchozí sbalené a rozbalí je tlačítko „▸ +N navazujících“.
+  V historii jde hledat (i v navazujících zprávách), prompt znovu použít a celou
   sadu konverzací jedním klikem znovu otevřít — další prompt pak
   pokračuje v ní.
 - Dole v každém AI panelu je tlačítko **Pokračuj**: po najetí nabídne
