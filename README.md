@@ -1,4 +1,6 @@
-# MyAIClient
+# PolyMind
+
+*Many minds, one workspace.*
 
 Desktopová aplikace pro Windows a Linux, která zobrazí devět AI vedle
 sebe v jednom okně: Grok, Muse, Cursor, Claude, ChatGPT, Kimi K3
@@ -18,13 +20,13 @@ weby běží v plnohodnotném Chromiu a přihlášení zůstává uložené
   dostanou prompt předvyplněný přes ?q=, odeslání se zkouší
   důvěryhodným klikem na odesílací tlačítko, pak Enterem
   a Ctrl+Enterem; u Muse se nejdřív otevře nový postranní chat.
-- Nastavení (⚙): chování pilulek — MyAIClient (více panelů vedle sebe)
+- Nastavení (⚙): chování pilulek — PolyMind (více panelů vedle sebe)
   nebo taby (vždy jen jeden panel); jazyk rozhraní (automaticky podle
   systému, výchozí angličtina; překlady do 16 jazyků včetně češtiny,
-  arabština a urdština včetně RTL); pořadí AI klientů (šipky
-  nahoru/dolů) a u každé AI
-  zaškrtávátko, jestli se vůbec má nabízet ve volbách nahoře a v nové
-  konverzaci; dále chování
+  arabština a urdština včetně RTL); pořadí všech panelů včetně GitHubu a Azure DevOps (šipky
+  nahoru/dolů) a u každého zaškrtávátko, jestli se vůbec má nabízet
+  ve volbách nahoře (u AI i v nové konverzaci); když není vidět ani
+  jeden dev panel, logický oddělovač v liště zmizí; dále chování
   GitHubu a Azure DevOps — panel jako část obrazovky, nebo přepínač
   přes celou obrazovku — a rozdělení obrazovky na sloupce, řádky
   nebo čtverce (mřížku)

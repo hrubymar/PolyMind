@@ -50,8 +50,9 @@ const sendTo = loadState('sendTo', DEFAULT_SEND);
 let composerOpen = localStorage.getItem('composerOpen') === '1';
 
 const AI_IDS = SERVICES.filter((s) => s.ai).map((s) => s.id);
+const ALL_IDS = SERVICES.map((s) => s.id);
 const settings = loadState('settings', {
-  order: [...AI_IDS],
+  order: [...ALL_IDS],
   enabled: {}, // id -> false znamená: AI se vůbec nenabízí ve volbách
   devBehavior: 'panel', // 'panel' = část obrazovky, 'full' = přes celou obrazovku
   layout: 'columns', // 'columns' | 'rows' | 'grid'
@@ -60,10 +61,10 @@ const settings = loadState('settings', {
 });
 // Migrace pořadí: uložené pořadí zachovat, nové AI přidat na konec.
 const savedOrder = Array.isArray(settings.order)
-  ? settings.order.filter((id) => AI_IDS.includes(id)) : [];
-settings.order = [...savedOrder, ...AI_IDS.filter((id) => !savedOrder.includes(id))];
+  ? settings.order.filter((id) => ALL_IDS.includes(id)) : [];
+settings.order = [...savedOrder, ...ALL_IDS.filter((id) => !savedOrder.includes(id))];
 if (!settings.enabled || typeof settings.enabled !== 'object') settings.enabled = {};
-for (const id of AI_IDS) {
+for (const id of ALL_IDS) {
   if (settings.enabled[id] === undefined) settings.enabled[id] = true;
 }
 
@@ -77,7 +78,7 @@ if (settings.pillBehavior === 'tabs') {
 }
 
 function isEnabled(svc) {
-  return !svc.ai || settings.enabled[svc.id] !== false;
+  return settings.enabled[svc.id] !== false;
 }
 // GitHub/Azure zobrazené přes celou obrazovku (jen v režimu 'full').
 let fullService = null;
@@ -240,9 +241,7 @@ function makeDivider(axis, fractions, index, key, apply) {
 
 function applyVisible() {
   // Pořadí: AI podle nastavení, GitHub a Azure DevOps za nimi.
-  const orderOf = (svc) => svc.ai
-    ? settings.order.indexOf(svc.id)
-    : AI_IDS.length + SERVICES.indexOf(svc);
+  const orderOf = (svc) => settings.order.indexOf(svc.id);
   for (const svc of SERVICES) {
     panes[svc.id].style.order = orderOf(svc);
     panes[svc.id].classList.toggle('hidden', !isShown(svc));
@@ -378,28 +377,32 @@ function makeToggle(container, svc, state, onChange, withUsage = false) {
 const showToggles = document.getElementById('show-toggles');
 const sendToggles = document.getElementById('send-toggles');
 
-// Volby nahoře i v composeru: jen povolené AI, v pořadí z nastavení;
-// GitHub a Azure DevOps za nimi (jen nahoře, nejsou cíle konverzace).
+// Volby nahoře: všechny povolené panely (AI i GitHub/Azure) v pořadí
+// z nastavení; logický oddělovač před prvním dev panelem, jen když je
+// před ním aspoň jedna AI a aspoň jeden dev panel je vidět ve volbách.
+// V composeru jen AI (dev panely nejsou cíle konverzace).
 function renderToggles() {
   showToggles.innerHTML = '';
   sendToggles.innerHTML = '';
   for (const key of Object.keys(showBoxes)) delete showBoxes[key];
   for (const key of Object.keys(sendBoxes)) delete sendBoxes[key];
-  const orderedAi = settings.order
-    .map((id) => SERVICES.find((s) => s.id === id))
+  const ordered = settings.order
+    .map((id) => SERVICES.find((svc) => svc.id === id))
     .filter((svc) => svc && isEnabled(svc));
   const separator = document.createElement('span');
   separator.className = 'toggle-separator';
   separator.setAttribute('aria-hidden', 'true');
   separator.innerHTML = '<i></i>';
-  for (const svc of [...orderedAi, ...SERVICES.filter((s) => !s.ai)]) {
-    if (!svc.ai && separator.parentNode !== showToggles) {
+  let seenAi = false;
+  for (const svc of ordered) {
+    if (!svc.ai && seenAi && separator.parentNode !== showToggles) {
       showToggles.appendChild(separator);
     }
+    if (svc.ai) seenAi = true;
     showBoxes[svc.id] = makeToggle(showToggles, svc, visible,
       (checked) => onShowToggle(svc, checked), true);
   }
-  for (const svc of orderedAi) {
+  for (const svc of ordered.filter((svc) => svc.ai)) {
     sendBoxes[svc.id] = makeToggle(sendToggles, svc, sendTo, (checked) => {
       sendTo[svc.id] = checked;
       localStorage.setItem('sendTo', JSON.stringify(sendTo));
@@ -891,7 +894,7 @@ promptEl.addEventListener('keydown', (event) => {
 function toggleService(index) {
   const orderedAi = settings.order
     .map((id) => SERVICES.find((s) => s.id === id))
-    .filter((svc) => svc && isEnabled(svc));
+    .filter((svc) => svc && svc.ai && isEnabled(svc));
   const svc = orderedAi[index];
   if (!svc) return;
   onShowToggle(svc, !isShown(svc));
@@ -1334,7 +1337,7 @@ updateDismiss.addEventListener('click', () => {
 });
 
 // Pro testy.
-window.MyAIClient = { SERVICES, buildInjectScript, buildUsageScript, setUsage, refreshUsage };
+window.PolyMind = { SERVICES, buildInjectScript, buildUsageScript, setUsage, refreshUsage };
 
 applyVisible();
 applyComposer();

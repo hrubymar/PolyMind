@@ -1,6 +1,10 @@
 const { app, BrowserWindow, ipcMain, shell, screen } = require('electron');
 const path = require('node:path');
 const { createUpdater } = require('./updater');
+
+// Přejmenování na PolyMind nesmí zahodit přihlášení a nastavení:
+// userData zůstává v původním adresáři MyAIClient.
+app.setPath('userData', path.join(app.getPath('appData'), 'MyAIClient'));
 const { windowOpenAction } = require('./nav');
 
 
@@ -12,7 +16,7 @@ function createWindow() {
     minHeight: 560,
     autoHideMenuBar: true,
     backgroundColor: '#111318',
-    title: 'MyAIClient',
+    title: 'PolyMind',
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,

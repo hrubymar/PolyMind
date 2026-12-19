@@ -80,7 +80,7 @@ function createUpdater(deps) {
       const res = await fetchImpl(LATEST_RELEASE_API, {
         headers: {
           Accept: 'application/vnd.github+json',
-          'User-Agent': `MyAIClient/${app.getVersion()}`,
+          'User-Agent': `PolyMind/${app.getVersion()}`,
         },
       });
       if (res.status === 404) {
@@ -131,7 +131,7 @@ function createUpdater(deps) {
 
   async function download(url, dest, digest) {
     const res = await fetchImpl(url, {
-      headers: { 'User-Agent': `MyAIClient/${app.getVersion()}` },
+      headers: { 'User-Agent': `PolyMind/${app.getVersion()}` },
       redirect: 'follow',
     });
     if (!res.ok || !res.body) throw new Error(`stažení selhalo (${res.status})`);
