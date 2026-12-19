@@ -51,6 +51,7 @@ let composerOpen = localStorage.getItem('composerOpen') === '1';
 
 const AI_IDS = SERVICES.filter((s) => s.ai).map((s) => s.id);
 const ALL_IDS = SERVICES.map((s) => s.id);
+const DEV_IDS = SERVICES.filter((s) => !s.ai).map((s) => s.id);
 const settings = loadState('settings', {
   order: [...ALL_IDS],
   enabled: {}, // id -> false znamená: AI se vůbec nenabízí ve volbách
@@ -63,6 +64,11 @@ const settings = loadState('settings', {
 const savedOrder = Array.isArray(settings.order)
   ? settings.order.filter((id) => ALL_IDS.includes(id)) : [];
 settings.order = [...savedOrder, ...ALL_IDS.filter((id) => !savedOrder.includes(id))];
+// AI a Dev se nikdy nemíchají: AI vždy před Dev, relativní pořadí zůstává.
+settings.order = [
+  ...settings.order.filter((id) => !DEV_IDS.includes(id)),
+  ...settings.order.filter((id) => DEV_IDS.includes(id)),
+];
 if (!settings.enabled || typeof settings.enabled !== 'object') settings.enabled = {};
 for (const id of ALL_IDS) {
   if (settings.enabled[id] === undefined) settings.enabled[id] = true;
@@ -420,50 +426,59 @@ settingsToggle.addEventListener('click', () => {
   settingsToggle.setAttribute('aria-pressed', String(!settingsEl.hidden));
 });
 
-const orderList = document.getElementById('order-list');
+const orderLists = {
+  ai: document.getElementById('order-list-ai'),
+  dev: document.getElementById('order-list-dev'),
+};
 function renderOrder() {
-  orderList.innerHTML = '';
-  settings.order.forEach((id, index) => {
-    const svc = SERVICES.find((s) => s.id === id);
-    const row = document.createElement('div');
-    row.className = 'order-row' + (settings.enabled[id] === false ? ' disabled-ai' : '');
-    const enabledBox = document.createElement('input');
-    enabledBox.type = 'checkbox';
-    enabledBox.checked = settings.enabled[id] !== false;
-    enabledBox.title = t('showInChoices');
-    enabledBox.addEventListener('change', () => {
-      settings.enabled[id] = enabledBox.checked;
-      if (!enabledBox.checked) visible[id] = false;
-      saveSettings();
-      renderOrder();
-      renderToggles();
-      applyVisible();
+  for (const [group, listEl] of Object.entries(orderLists)) {
+    listEl.innerHTML = '';
+    const groupIds = settings.order.filter((id) =>
+      group === 'dev' ? DEV_IDS.includes(id) : !DEV_IDS.includes(id));
+    groupIds.forEach((id, groupIndex) => {
+      const svc = SERVICES.find((s) => s.id === id);
+      const row = document.createElement('div');
+      row.className = 'order-row' + (settings.enabled[id] === false ? ' disabled-ai' : '');
+      const enabledBox = document.createElement('input');
+      enabledBox.type = 'checkbox';
+      enabledBox.checked = settings.enabled[id] !== false;
+      enabledBox.title = t('showInChoices');
+      enabledBox.addEventListener('change', () => {
+        settings.enabled[id] = enabledBox.checked;
+        if (!enabledBox.checked) visible[id] = false;
+        saveSettings();
+        renderOrder();
+        renderToggles();
+        applyVisible();
+      });
+      const name = document.createElement('span');
+      name.className = 'order-name';
+      name.textContent = `${groupIndex + 1}. ${svc.name}`;
+      const up = document.createElement('button');
+      up.textContent = '↑';
+      up.title = t('moveUp');
+      up.disabled = groupIndex === 0;
+      const down = document.createElement('button');
+      down.textContent = '↓';
+      down.title = t('moveDown');
+      down.disabled = groupIndex === groupIds.length - 1;
+      const move = (delta) => {
+        const otherId = groupIds[groupIndex + delta];
+        const a = settings.order.indexOf(id);
+        const b = settings.order.indexOf(otherId);
+        [settings.order[a], settings.order[b]] =
+          [settings.order[b], settings.order[a]];
+        saveSettings();
+        renderOrder();
+        renderToggles();
+        applyVisible();
+      };
+      up.addEventListener('click', () => move(-1));
+      down.addEventListener('click', () => move(1));
+      row.append(enabledBox, name, up, down);
+      listEl.appendChild(row);
     });
-    const name = document.createElement('span');
-    name.className = 'order-name';
-    name.textContent = `${index + 1}. ${svc.name}`;
-    const up = document.createElement('button');
-    up.textContent = '↑';
-    up.title = t('moveUp');
-    up.disabled = index === 0;
-    const down = document.createElement('button');
-    down.textContent = '↓';
-    down.title = t('moveDown');
-    down.disabled = index === settings.order.length - 1;
-    const move = (delta) => {
-      const other = index + delta;
-      [settings.order[index], settings.order[other]] =
-        [settings.order[other], settings.order[index]];
-      saveSettings();
-      renderOrder();
-      renderToggles();
-      applyVisible();
-    };
-    up.addEventListener('click', () => move(-1));
-    down.addEventListener('click', () => move(1));
-    row.append(enabledBox, name, up, down);
-    orderList.appendChild(row);
-  });
+  }
 }
 renderOrder();
 
