@@ -34,14 +34,6 @@
     <div id="show-toggles" role="group" aria-label="Zobrazené služby"></div>
     <span class="spacer"></span>
     <span class="hint" data-i18n="hint">Ctrl+1 to 9 switches AI panels</span>
-    <button id="composer-toggle" class="icon-button" aria-pressed="false"
-      data-i18n-aria="newConversation" data-i18n-title="newConversation" aria-label="New conversation" title="New conversation">
-      <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor"
-        stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-        <path d="M21 11.5a8.5 8.5 0 0 1-8.5 8.5c-1.5 0-3-.4-4.2-1.1L3 20l1.1-5.3A8.5 8.5 0 1 1 21 11.5z"/>
-        <path d="M12 8v7M8.5 11.5h7"/>
-      </svg>
-    </button>
     <button id="kofi-button" class="icon-button"
       data-i18n-aria="buyCoffee" data-i18n-title="buyCoffee"
       aria-label="Buy me a coffee" title="Buy me a coffee">
@@ -68,68 +60,105 @@
     <button id="update-dismiss" data-i18n-title="hideUntilNextCheck" title="Hide until next check">✕</button>
   </section>
 
-  <section id="settings" hidden>
-    <div class="settings-group">
-      <h3 data-i18n="aiClientsOrder">AI clients — order and visibility in choices</h3>
-      <div id="order-list-ai"></div>
-    </div>
-    <div class="settings-group">
-      <h3 data-i18n="devOrder">Dev — order and visibility in choices</h3>
-      <div id="order-list-dev"></div>
-    </div>
-    <div class="settings-group">
-      <h3 data-i18n="devBehavior">GitHub and Azure DevOps</h3>
-      <label class="radio"><input type="radio" name="dev-behavior" value="panel"> <span data-i18n="devPanel">Part of the screen (panel)</span></label>
-      <label class="radio"><input type="radio" name="dev-behavior" value="full"> <span data-i18n="devFull">Full screen (toggle)</span></label>
-    </div>
-    <div class="settings-group">
-      <h3 data-i18n="layout">Screen split</h3>
-      <label class="radio"><input type="radio" name="layout" value="columns"> <span data-i18n="columns">Columns</span></label>
-      <label class="radio"><input type="radio" name="layout" value="rows"> <span data-i18n="rows">Rows</span></label>
-      <label class="radio"><input type="radio" name="layout" value="grid"> <span data-i18n="grid">Squares (grid)</span></label>
-    </div>
-    <div class="settings-group">
-      <h3 data-i18n="pillBehavior">Pill behavior</h3>
-      <label class="radio"><input type="radio" name="pill-behavior" value="toggle"> <span data-i18n="pillToggle">PolyMind (multiple panels)</span></label>
-      <label class="radio"><input type="radio" name="pill-behavior" value="tabs"> <span data-i18n="pillTabs">Tabs (one panel)</span></label>
-    </div>
-    <div class="settings-group">
-      <h3 data-i18n="language">Language</h3>
-      <select id="language-select"></select>
-    </div>
-    <div class="settings-group">
-      <h3 data-i18n="updates">Updates</h3>
-      <div class="update-row"><span data-i18n="version">Version</span> <span id="app-version">…</span></div>
-      <div class="update-row">
-        <button id="update-check" data-i18n="checkUpdates">Check for updates</button>
+  <div id="settings-backdrop" hidden>
+    <section id="settings" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+      <div id="settings-head">
+        <h2 id="settings-title" data-i18n="settings">Settings</h2>
+        <span class="spacer"></span>
+        <button id="settings-close" data-i18n-title="closePanel" title="Close">✕</button>
       </div>
-      <div class="update-row" id="update-status" data-i18n="updatesAuto">The app checks GitHub for new versions itself.</div>
-    </div>
-  </section>
+      <div id="settings-body">
+        <nav id="settings-nav">
+          <button data-section="general" aria-pressed="true" data-i18n="settingsGeneral">General</button>
+          <button data-section="ai" aria-pressed="false">AI</button>
+          <button data-section="dev" aria-pressed="false" data-i18n="settingsDevelopment">Development</button>
+          <button data-section="updates" aria-pressed="false" data-i18n="updates">Updates</button>
+        </nav>
+        <div id="settings-content">
+          <div class="settings-panel" data-section-panel="general">
+            <div class="settings-group">
+              <h3 data-i18n="language">Language</h3>
+              <select id="language-select"></select>
+            </div>
+            <div class="settings-group">
+              <h3 data-i18n="layout">Screen split</h3>
+              <label class="radio"><input type="radio" name="layout" value="columns"> <span data-i18n="columns">Columns</span></label>
+              <label class="radio"><input type="radio" name="layout" value="rows"> <span data-i18n="rows">Rows</span></label>
+              <label class="radio"><input type="radio" name="layout" value="grid"> <span data-i18n="grid">Squares (grid)</span></label>
+            </div>
+          </div>
+          <div class="settings-panel" data-section-panel="ai" hidden>
+            <div class="settings-group">
+              <h3 data-i18n="aiClientsOrder">AI clients — order and visibility in choices</h3>
+              <div id="order-list-ai"></div>
+            </div>
+            <div class="settings-group">
+              <h3 data-i18n="pillBehavior">Pill behavior</h3>
+              <label class="radio"><input type="radio" name="pill-behavior" value="toggle"> <span data-i18n="pillToggle">PolyMind (multiple panels)</span></label>
+              <label class="radio"><input type="radio" name="pill-behavior" value="tabs"> <span data-i18n="pillTabs">Tabs (one panel)</span></label>
+            </div>
+          </div>
+          <div class="settings-panel" data-section-panel="dev" hidden>
+            <div class="settings-group">
+              <h3 data-i18n="devOrder">Dev — order and visibility in choices</h3>
+              <div id="order-list-dev"></div>
+            </div>
+            <div class="settings-group">
+              <h3 data-i18n="devBehavior">GitHub and Azure DevOps</h3>
+              <label class="radio"><input type="radio" name="dev-behavior" value="panel"> <span data-i18n="devPanel">Part of the screen (panel)</span></label>
+              <label class="radio"><input type="radio" name="dev-behavior" value="full"> <span data-i18n="devFull">Full screen (toggle)</span></label>
+            </div>
+          </div>
+          <div class="settings-panel" data-section-panel="updates" hidden>
+            <div class="settings-group">
+              <h3 data-i18n="updates">Updates</h3>
+              <div class="update-row"><span data-i18n="version">Version</span> <span id="app-version">…</span></div>
+              <div class="update-row">
+                <button id="update-check" data-i18n="checkUpdates">Check for updates</button>
+              </div>
+              <div class="update-row" id="update-status" data-i18n="updatesAuto">The app checks GitHub for new versions itself.</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </div>
 
-  <main id="panes"></main>
-
-  <section id="composer" hidden>
-    <textarea id="prompt" rows="4" data-i18n-placeholder="promptPlaceholder" placeholder="Write your prompt…"></textarea>
-    <div id="composer-row">
-      <div id="mode-toggle" role="group" aria-label="Režim odeslání">
-        <button id="mode-new" aria-pressed="true" data-i18n="modeNew">New conversation</button>
-        <button id="mode-continue" aria-pressed="false" data-i18n="modeContinue">Continue</button>
+  <div id="workspace">
+    <aside id="polymind-column" hidden>
+      <div class="pane-head polymind-head">
+        <span class="pane-title">
+          <span class="dot polymind-dot"></span>
+          <strong>Poly<span>Mind</span></strong>
+        </span>
+        <span class="spacer"></span>
+        <button id="polymind-close" class="pane-close" data-i18n-title="closePanel" title="Close panel">✕</button>
       </div>
-      <span class="toolbar-label" data-i18n="sendTo">Send to:</span>
-      <div id="send-toggles" role="group" aria-label="AI pro odeslání"></div>
-      <button id="send" data-i18n="send">Send</button>
-      <button id="history-toggle" aria-pressed="false" data-i18n="history">History</button>
-      <span id="status" role="status"></span>
-    </div>
-    <div id="history-panel" hidden>
-      <div id="history-tools">
-        <input id="history-search" type="search" data-i18n-placeholder="historySearch" placeholder="Search history…">
-        <button id="history-clear" data-i18n="clearHistory">Clear history</button>
+      <div id="polymind-body">
+        <section id="composer">
+          <div id="mode-toggle" role="group" aria-label="Režim odeslání">
+            <button id="mode-new" aria-pressed="true" data-i18n="modeNew">New conversation</button>
+            <button id="mode-continue" aria-pressed="false" data-i18n="modeContinue">Continue</button>
+          </div>
+          <textarea id="prompt" rows="5" data-i18n-placeholder="promptPlaceholder" placeholder="Write your prompt…"></textarea>
+          <span class="toolbar-label" data-i18n="sendTo">Send to:</span>
+          <div id="send-toggles" role="group" aria-label="AI pro odeslání"></div>
+          <button id="send" data-i18n="send">Send</button>
+          <span id="status" role="status"></span>
+        </section>
+        <section id="history-panel">
+          <h3 data-i18n="history">History</h3>
+          <div id="history-tools">
+            <input id="history-search" type="search" data-i18n-placeholder="historySearch" placeholder="Search history…">
+            <button id="history-clear" data-i18n="clearHistory">Clear history</button>
+          </div>
+          <div id="history-list"></div>
+        </section>
       </div>
-      <div id="history-list"></div>
-    </div>
-  </section>
+    </aside>
+    <div id="column-divider" hidden></div>
+    <main id="panes"></main>
+  </div>
 
   <script src="i18n.js"></script>
   <script src="renderer.js"></script>

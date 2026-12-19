@@ -13,7 +13,9 @@ weby běží v plnohodnotném Chromiu a přihlášení zůstává uložené
 - Zaškrtávátka nahoře určují, které panely jsou vidět — klidně všechny
   AI najednou, případně i GitHub a Azure DevOps (Ctrl+1 až 9 podle
   pořadí v nastavení)
-- Tlačítko „Nová konverzace“ zobrazí textové pole: pod ním zaškrtneš,
+- Pilulka **PolyMind** (první v liště, jako další AI, Ctrl+0) zobrazí
+  speciální sloupec s composerem a historií; šířka sloupce jde táhnout
+  za předěl a pamatuje se. V composeru zaškrtneš,
   do kterých AI se má zadání odeslat, a tlačítko Odeslat (nebo Ctrl+Enter)
   ho pošle do všech vybraných AI jako novou konverzaci a rovnou odešle
   k vyřešení. Stav odeslání se vypíše pod polem. Grok a Claude
@@ -27,16 +29,16 @@ weby běží v plnohodnotném Chromiu a přihlášení zůstává uložené
   odeslání včetně režimu, cílových AI a adres vzniklých konverzací:
   jde v ní hledat, prompt znovu použít a celou sadu konverzací
   jedním klikem znovu otevřít — další prompt pak pokračuje v ní.
-- Nastavení (⚙): chování pilulek — PolyMind (více panelů vedle sebe)
-  nebo taby (vždy jen jeden panel); jazyk rozhraní (automaticky podle
-  systému, výchozí angličtina; překlady do 16 jazyků včetně češtiny,
-  arabština a urdština včetně RTL); pořadí všech panelů včetně GitHubu a Azure DevOps (šipky
-  nahoru/dolů) a u každého zaškrtávátko, jestli se vůbec má nabízet
-  ve volbách nahoře (u AI i v nové konverzaci); když není vidět ani
-  jeden dev panel, logický oddělovač v liště zmizí; dále chování
-  GitHubu a Azure DevOps — panel jako část obrazovky, nebo přepínač
-  přes celou obrazovku — a rozdělení obrazovky na sloupce, řádky
-  nebo čtverce (mřížku)
+- Nastavení (⚙) se otevírá jako subokno se sekcemi **Obecné**
+  (jazyk rozhraní — automaticky podle systému, výchozí angličtina,
+  překlady do 16 jazyků včetně češtiny a RTL; rozdělení obrazovky na
+  sloupce, řádky nebo čtverce), **AI** (pořadí AI tlačítek šipkami a
+  zaškrtávátko, jestli se AI vůbec nabízí ve volbách; chování pilulek
+  — více panelů vedle sebe, nebo taby), **Development** (pořadí
+  GitHubu a Azure DevOps a jejich chování — panel jako část obrazovky,
+  nebo přepínač přes celou obrazovku; když není vidět ani jeden dev
+  panel, logický oddělovač v liště zmizí) a **Aktualizace** (verze,
+  ruční kontrola). Zavře se křížkem, kliknutím mimo nebo Esc.
 - Azure DevOps panel jde přes přihlašovací vstup
   `app.vssps.visualstudio.com/_signin`, který po přihlášení vrátí na
   https://dev.azure.com/ — samotné dev.azure.com nepřihlášeného
@@ -51,7 +53,7 @@ weby běží v plnohodnotném Chromiu a přihlášení zůstává uložené
 - Dvojklik na pilulku otevře panel přes celou obrazovku stejně jako
   GitHub/Azure v režimu „přes celou obrazovku“; odškrtnutí pilulky
   nebo další dvojklik vrátí původní panely. GitHub a Azure DevOps
-  jsou v liště oddělené čárou od AI. Nová konverzace, Buy me a coffee (ko-fi.com/hrubymar) a Nastavení
+  jsou v liště oddělené čárou od AI. Buy me a coffee (ko-fi.com/hrubymar) a Nastavení
   jsou jen ikony. Křížek vedle domečku v hlavičce panel zavře.
 - Každý panel si pamatuje poslední otevřenou stránku a při dalším
   spuštění na ni naváže (domeček vrací na úvodní stránku služby).

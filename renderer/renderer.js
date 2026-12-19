@@ -47,7 +47,13 @@ function isRememberedUrl(svc, url) {
   } catch { return false; }
 }
 const sendTo = loadState('sendTo', DEFAULT_SEND);
-let composerOpen = localStorage.getItem('composerOpen') === '1';
+// Sloupec PolyMind (composer + historie); migrace z dřívějšího composerOpen,
+// při prvním spuštění je sloupec otevřený.
+let polymindOpen = localStorage.getItem('polymindOpen') !== null
+  ? localStorage.getItem('polymindOpen') === '1'
+  : localStorage.getItem('composerOpen') !== '0';
+let polymindWidth = Math.min(640, Math.max(300,
+  parseInt(localStorage.getItem('polymindWidth') || '380', 10) || 380));
 // 'new' = nová konverzace, 'continue' = follow-up do aktuálních vláken.
 let composerMode = localStorage.getItem('composerMode') === 'continue' ? 'continue' : 'new';
 // Historie broadcastů: [{ id, at, mode, prompt, targets: [{id, ok, url}] }]
@@ -399,8 +405,27 @@ const sendToggles = document.getElementById('send-toggles');
 // z nastavení; logický oddělovač před prvním dev panelem, jen když je
 // před ním aspoň jedna AI a aspoň jeden dev panel je vidět ve volbách.
 // V composeru jen AI (dev panely nejsou cíle konverzace).
+function makePolymindToggle() {
+  const label = document.createElement('label');
+  label.className = 'toggle polymind-toggle';
+  label.title = `${t('newConversation')} · ${t('history')} (Ctrl+0)`;
+  const box = document.createElement('input');
+  box.type = 'checkbox';
+  box.checked = polymindOpen;
+  label.classList.toggle('active', polymindOpen);
+  box.addEventListener('change', () => setPolymindOpen(box.checked, true));
+  const dot = document.createElement('span');
+  dot.className = 'dot polymind-dot';
+  const name = document.createElement('span');
+  name.className = 'toggle-name';
+  name.innerHTML = 'Poly<span>Mind</span>';
+  label.append(box, dot, name);
+  showToggles.appendChild(label);
+}
+
 function renderToggles() {
   showToggles.innerHTML = '';
+  makePolymindToggle();
   sendToggles.innerHTML = '';
   for (const key of Object.keys(showBoxes)) delete showBoxes[key];
   for (const key of Object.keys(sendBoxes)) delete sendBoxes[key];
@@ -431,12 +456,41 @@ renderToggles();
 
 // --- Nastavení --------------------------------------------------------------
 
-const settingsEl = document.getElementById('settings');
+const settingsBackdrop = document.getElementById('settings-backdrop');
 const settingsToggle = document.getElementById('settings-toggle');
-settingsToggle.addEventListener('click', () => {
-  settingsEl.hidden = !settingsEl.hidden;
-  settingsToggle.setAttribute('aria-pressed', String(!settingsEl.hidden));
+let settingsSection = ['general', 'ai', 'dev', 'updates']
+  .includes(localStorage.getItem('settingsSection'))
+  ? localStorage.getItem('settingsSection') : 'general';
+function applySettingsSection() {
+  document.querySelectorAll('#settings-nav button').forEach((btn) => {
+    btn.setAttribute('aria-pressed', String(btn.dataset.section === settingsSection));
+  });
+  document.querySelectorAll('[data-section-panel]').forEach((panel) => {
+    panel.hidden = panel.dataset.sectionPanel !== settingsSection;
+  });
+  localStorage.setItem('settingsSection', settingsSection);
+}
+function setSettingsOpen(open) {
+  settingsBackdrop.hidden = !open;
+  settingsToggle.setAttribute('aria-pressed', String(open));
+  if (open) applySettingsSection();
+}
+settingsToggle.addEventListener('click', () => setSettingsOpen(settingsBackdrop.hidden));
+document.getElementById('settings-close')
+  .addEventListener('click', () => setSettingsOpen(false));
+settingsBackdrop.addEventListener('click', (event) => {
+  if (event.target === settingsBackdrop) setSettingsOpen(false);
 });
+document.querySelectorAll('#settings-nav button').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    settingsSection = btn.dataset.section;
+    applySettingsSection();
+  });
+});
+window.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape' && !settingsBackdrop.hidden) setSettingsOpen(false);
+});
+applySettingsSection();
 
 const orderLists = {
   ai: document.getElementById('order-list-ai'),
@@ -569,37 +623,67 @@ languageSelect.addEventListener('change', () => {
 
 // --- Composer -------------------------------------------------------------
 
-const composerEl = document.getElementById('composer');
-const composerToggle = document.getElementById('composer-toggle');
+const polymindColumn = document.getElementById('polymind-column');
+const columnDivider = document.getElementById('column-divider');
 const promptEl = document.getElementById('prompt');
 const sendBtn = document.getElementById('send');
 const statusEl = document.getElementById('status');
 
-function applyComposer() {
-  composerEl.hidden = !composerOpen;
-  composerToggle.setAttribute('aria-pressed', String(composerOpen));
-  localStorage.setItem('composerOpen', composerOpen ? '1' : '0');
-  if (composerOpen) promptEl.focus();
+function setPolymindOpen(open, focus = false) {
+  polymindOpen = !!open;
+  polymindColumn.hidden = !polymindOpen;
+  columnDivider.hidden = !polymindOpen;
+  polymindColumn.style.width = `${polymindWidth}px`;
+  localStorage.setItem('polymindOpen', polymindOpen ? '1' : '0');
+  const pill = document.querySelector('.polymind-toggle');
+  if (pill) {
+    pill.classList.toggle('active', polymindOpen);
+    const box = pill.querySelector('input');
+    if (box) box.checked = polymindOpen;
+  }
+  if (polymindOpen) {
+    renderHistory();
+    if (focus) promptEl.focus();
+  }
 }
+document.getElementById('polymind-close')
+  .addEventListener('click', () => setPolymindOpen(false));
+
+// Tažení za předěl mění šířku sloupce, dvojklik vrátí výchozí.
+columnDivider.addEventListener('pointerdown', (event) => {
+  event.preventDefault();
+  columnDivider.setPointerCapture(event.pointerId);
+  const startX = event.clientX;
+  const startWidth = polymindWidth;
+  const onMove = (moveEvent) => {
+    polymindWidth = Math.min(640, Math.max(300,
+      startWidth + moveEvent.clientX - startX));
+    polymindColumn.style.width = `${polymindWidth}px`;
+  };
+  const onUp = () => {
+    columnDivider.removeEventListener('pointermove', onMove);
+    columnDivider.removeEventListener('pointerup', onUp);
+    localStorage.setItem('polymindWidth', String(polymindWidth));
+  };
+  columnDivider.addEventListener('pointermove', onMove);
+  columnDivider.addEventListener('pointerup', onUp);
+});
+columnDivider.addEventListener('dblclick', () => {
+  polymindWidth = 380;
+  polymindColumn.style.width = '380px';
+  localStorage.setItem('polymindWidth', '380');
+});
 
 document.getElementById('kofi-button').addEventListener('click', () => {
   window.desktop?.openExternal('https://ko-fi.com/hrubymar');
-});
-
-composerToggle.addEventListener('click', () => {
-  composerOpen = !composerOpen;
-  applyComposer();
 });
 
 // --- Režim odeslání a historie ---------------------------------------------
 
 const modeNewBtn = document.getElementById('mode-new');
 const modeContinueBtn = document.getElementById('mode-continue');
-const historyToggle = document.getElementById('history-toggle');
-const historyPanel = document.getElementById('history-panel');
 const historyList = document.getElementById('history-list');
 const historySearch = document.getElementById('history-search');
-let historyOpen = false;
 
 function applyComposerMode() {
   modeNewBtn.setAttribute('aria-pressed', String(composerMode === 'new'));
@@ -655,9 +739,6 @@ function reuseHistoryPrompt(entry) {
 }
 
 function renderHistory() {
-  historyPanel.hidden = !historyOpen;
-  historyToggle.setAttribute('aria-pressed', String(historyOpen));
-  if (!historyOpen) return;
   const query = historySearch.value.trim().toLowerCase();
   const entries = sendHistory.filter((entry) => !query ||
     entry.prompt.toLowerCase().includes(query) ||
@@ -714,17 +795,13 @@ function renderHistory() {
   }
 }
 
-historyToggle.addEventListener('click', () => {
-  historyOpen = !historyOpen;
-  renderHistory();
-  if (historyOpen) historySearch.focus();
-});
 historySearch.addEventListener('input', renderHistory);
 document.getElementById('history-clear').addEventListener('click', () => {
   sendHistory = [];
   saveHistory();
   renderHistory();
 });
+setPolymindOpen(polymindOpen);
 
 // Skript, který se spustí uvnitř stránky AI: najde vstupní pole a vloží
 // text (nebo použije předvyplněný z ?q=). Vrací { ok, detail, button }
@@ -1251,6 +1328,7 @@ function toggleService(index) {
 
 window.addEventListener('keydown', (event) => {
   if (!(event.ctrlKey || event.metaKey)) return;
+  if (event.key === '0') { setPolymindOpen(!polymindOpen, true); return; }
   const index = ['1', '2', '3', '4', '5', '6', '7', '8', '9'].indexOf(event.key);
   if (index >= 0) toggleService(index);
 });
