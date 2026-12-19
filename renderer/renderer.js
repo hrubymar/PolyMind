@@ -614,8 +614,32 @@ function buildInjectScript(text, serviceId) {
         if (btn) { btn.click(); return labelOf(btn); }
         return '';
       };
+      const clickPlus = (maxLeft) => {
+        const plus = allButtons()
+          .filter((b) => !isAttach(b))
+          .filter((b) => /new|create|nový|vytvořit/.test(labelOf(b)) ||
+            (b.textContent || '').trim() === '+')
+          .filter((b) => {
+            const r = b.getBoundingClientRect();
+            return r.left < maxLeft && r.top < window.innerHeight - 180;
+          })
+          .sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top)[0];
+        if (plus) { plus.click(); return labelOf(plus) || '+'; }
+        return '';
+      };
       const urlBefore = location.href;
+      const desktopLayout = window.innerWidth >= 900;
       let clicked = clickDirectNewChat();
+      if (!clicked && desktopLayout) {
+        // Široký panel: seznam chatů a + jsou vidět v levém railu.
+        clicked = clickPlus(300);
+        if (clicked) {
+          await sleep(1000);
+          const menuClicked = clickDirectNewChat();
+          if (menuClicked) clicked += ' > ' + menuClicked;
+          await sleep(800);
+        }
+      }
       if (!clicked) {
         // Seznam chatů je v úzkém panelu schovaný pod tlačítkem vlevo nahoře.
         const drawerBtn = allButtons()
@@ -629,17 +653,7 @@ function buildInjectScript(text, serviceId) {
           await sleep(1200);
           clicked = clickDirectNewChat();
           if (!clicked) {
-            // Tlačítko + v otevřeném seznamu chatů (ne příloha v composeru).
-            const plus = allButtons()
-              .filter((b) => !isAttach(b))
-              .filter((b) => /new|create|nový|vytvořit/.test(labelOf(b)) ||
-                (b.textContent || '').trim() === '+')
-              .filter((b) => {
-                const r = b.getBoundingClientRect();
-                return r.left < 360 && r.top < window.innerHeight - 180;
-              })
-              .sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top)[0];
-            if (plus) { plus.click(); clicked = labelOf(plus) || '+'; }
+            clicked = clickPlus(360);
           }
           await sleep(1000);
           // Po kliku se mohlo otevřít menu s položkou nového chatu.
@@ -659,7 +673,7 @@ function buildInjectScript(text, serviceId) {
         .filter(Boolean)
         .slice(0, 8)
         .join(' | ');
-      museDebug = 'klik: ' + (clicked || 'nic') + '; url: ' + urlBefore + ' -> ' + location.href + '; tlačítka: ' + labels;
+      museDebug = 'šířka: ' + window.innerWidth + ' (' + (desktopLayout ? 'desktop' : 'mobil') + '); klik: ' + (clicked || 'nic') + '; url: ' + urlBefore + ' -> ' + location.href + '; tlačítka: ' + labels;
     }
 
     let input = null;
