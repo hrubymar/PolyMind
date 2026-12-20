@@ -1,146 +1,170 @@
-# PolyMind
+<div align="center">
 
-*Many minds, one workspace.*
+# 🧠 PolyMind
 
-Desktopová aplikace pro Windows a Linux, která zobrazí devět AI vedle
-sebe v jednom okně: Grok, Muse, Cursor, Claude, ChatGPT, Kimi K3
-(kimi.ai), DeepSeek, Gemini a Copilot, volitelně i GitHub a Azure DevOps. Postavená na Electronu, takže všechny
-weby běží v plnohodnotném Chromiu a přihlášení zůstává uložené
-(každý web má vlastní trvalou session).
+### *Many minds, one workspace.*
 
-## Co umí
+**Nine AIs side by side in one desktop window** — Grok, Muse, Cursor,
+Claude, ChatGPT, Kimi K3, DeepSeek, Gemini and Copilot, plus GitHub and
+Azure DevOps panels when you need them.
 
-- Zaškrtávátka nahoře určují, které panely jsou vidět — klidně všechny
-  AI najednou, případně i GitHub a Azure DevOps (Ctrl+1 až 9 podle
-  pořadí v nastavení)
-- Pilulka **PolyMind** (první v liště, jako další AI, Ctrl+0) zobrazí
-  speciální sloupec s composerem a historií; šířka sloupce jde táhnout
-  za předěl a pamatuje se. V composeru zaškrtneš,
-  do kterých AI se má zadání odeslat, a tlačítko Odeslat (nebo Ctrl+Enter)
-  ho pošle do všech vybraných AI jako novou konverzaci a rovnou odešle
-  k vyřešení. Stav odeslání se vypíše pod polem. Grok a Claude
-  dostanou prompt předvyplněný přes ?q=, odeslání se zkouší
-  důvěryhodným klikem na odesílací tlačítko, pak Enterem
-  a Ctrl+Enterem; u Muse se nejdřív otevře nový postranní chat.
-  Přepínač **Nová konverzace / Pokračovat** volí, jestli další prompt
-  založí nová vlákna, nebo jako follow-up pokračuje v aktuálních
-  konverzacích vybraných AI (rozepsaný koncept v panelu se nemaže,
-  prompt se připojí za něj). Třetí režim **Štafeta** předává téma mezi
-  vybranými AI v pořadí pilulek: ve stylu *kritika a oprava* první AI
-  odpoví, další odpověď zkritizuje a první ji opraví (počet kol =
-  počet kritiků, kteří se protočí); ve stylu *debata* AI proti sobě
-  argumentují na zadaný počet kol. Odpověď se z panelu zachytí
-  automaticky (čeká se na ustálení textu a zmizení tlačítka Stop),
-  průběh jde zastavit tlačítkem Zastavit štafetu a každý tah se zapíše
-  do historie. **Historie** uchovává posledních 100 spojených
-  konverzací včetně režimu, cílových AI a adres vzniklých konverzací:
-  navazující zprávy v režimu Pokračovat se stejnými AI se neukládají
-  jako nová historie, ale zařadí se pod spojenou konverzaci. V historii
-  jsou výchozí sbalené a rozbalí je tlačítko „▸ +N navazujících“.
-  V historii jde hledat (i v navazujících zprávách), prompt znovu použít a celou
-  sadu konverzací jedním klikem znovu otevřít — další prompt pak
-  pokračuje v ní.
-- Dole v každém AI panelu je tlačítko **Pokračuj**: po najetí nabídne
-  ostatní AI a po výběru vezme celou konverzaci z otevřené obrazovky
-  panelu a pošle ji do vybrané AI jako novou konverzaci s pokynem
-  převzít ji, shrnout, kde se skončilo, a navrhnout další krok
-  (dlouhé konverzace se zkrátí na začátek a konec). Přenos se zapíše
-  do historie.
-- Nastavení (⚙) se otevírá jako subokno se sekcemi **Obecné**
-  (jazyk rozhraní — automaticky podle systému, výchozí angličtina,
-  překlady do 16 jazyků včetně češtiny a RTL; rozdělení obrazovky na
-  sloupce, řádky nebo čtverce), **AI** (pořadí AI tlačítek šipkami a
-  zaškrtávátko, jestli se AI vůbec nabízí ve volbách; chování pilulek
-  — více panelů vedle sebe, nebo taby), **Development** (pořadí
-  GitHubu a Azure DevOps a jejich chování — panel jako část obrazovky,
-  nebo přepínač přes celou obrazovku; když není vidět ani jeden dev
-  panel, logický oddělovač v liště zmizí) a **Aktualizace** (verze,
-  ruční kontrola). Zavře se křížkem, kliknutím mimo nebo Esc.
-- Diagnostika: aplikace píše log do souboru `polymind.log` v datovém
-  adresáři (Nastavení → Obecné → Diagnostika: Otevřít log / Zobrazit ve
-  složce, cesta je tam vypsaná). Zapisuje start aplikace, výsledky
-  odeslání (broadcast/štafeta/Pokračuj), zachycené odpovědi štafety
-  a chyby panelů; soubor se při 2 MB rotuje. Obsahuje krátké úryvky
-  promptů a odpovědí — před odesláním k analýze si ho projdi.
-  Panely na pozadí neusínají (vypnutý background throttling
-  i Chromium uspávání překrytých oken) a notifikace z panelů jsou
-  povolené. Nečinný Muse panel (bez konceptu a běžící odpovědi)
-  se po 5 minutách sám
-  obnoví, aby notifikace a žádosti o schválení nečekaly na ruční
-  refresh; vypnout to jde v Nastavení → Obecné → Diagnostika.
-- Azure DevOps panel jde přes přihlašovací vstup
-  `app.vssps.visualstudio.com/_signin`, který po přihlášení vrátí na
-  https://dev.azure.com/ — samotné dev.azure.com nepřihlášeného
-  přesměruje na marketingovou stránku. Microsoft/Azure přihlašování
-  běží přímo v panelu, ne ve výchozím prohlížeči.
-- Autoupdate: aplikace po startu a každé 4 hodiny zkontroluje
-  GitHub Releases tohoto repozitáře. Když je novější verze, ukáže
-  proužek nahoře a po kliknutí stáhne a nainstaluje instalátor pro
-  danou platformu (Windows `.exe`, Linux `.deb` přes `pkexec`,
-  AppImage přepíše sama sebe). Ruční kontrola i číslo verze jsou
-  v Nastavení → Aktualizace.
-- Dvojklik na pilulku otevře panel přes celou obrazovku stejně jako
-  GitHub/Azure v režimu „přes celou obrazovku“; odškrtnutí pilulky
-  nebo další dvojklik vrátí původní panely. GitHub a Azure DevOps
-  jsou v liště oddělené čárou od AI. Buy me a coffee (ko-fi.com/hrubymar) a Nastavení
-  jsou jen ikony. Křížek vedle domečku v hlavičce panel zavře.
-- Každý panel si pamatuje poslední otevřenou stránku a při dalším
-  spuštění na ni naváže (domeček vrací na úvodní stránku služby).
-- Po najetí na pilulku AI (nebo název panelu) se ukáže bublina
-  s procenty využití limitu a časem obnovení (Claude 5h/týden,
-  ChatGPT/Codex 5h/týden, Cursor plán, Grok týdenní limit a dotazy;
-  u ostatních se procenta hledají v textu stránky, třeba v nastavení
-  využití služby). Obnovuje se po načtení, každých 5 minut,
-  po odeslání zadání a při najetí.
-  Čte se stejný endpoint, jaký používá webové UI služby, s tvým
-  přihlášením v panelu — data nikam neodcházejí, ale endpointy nejsou
-  oficiální a můžou se změnit.
-- V každém panelu zpět / vpřed / obnovit / domů, F5 nebo Ctrl+R obnoví panel
-- Přihlášení se pamatuje i po restartu aplikace
-- Odkazy ven se otevírají v systémovém prohlížeči,
-  přihlašovací okna zůstávají uvnitř aplikace
-- Zvolené panely i výběr AI pro odeslání si aplikace pamatuje
+[![Latest release](https://img.shields.io/github/v/release/hrubymar/PolyMind?style=for-the-badge&color=7c3aed)](https://github.com/hrubymar/PolyMind/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/hrubymar/PolyMind/total?style=for-the-badge&color=2563eb)](https://github.com/hrubymar/PolyMind/releases)
+[![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-0ea5e9?style=for-the-badge)](#-download)
+[![Website](https://img.shields.io/badge/website-hrubymar.github.io%2FPolyMind-111827?style=for-the-badge)](https://hrubymar.github.io/PolyMind/)
 
-## Spuštění ze zdrojáků
+[**🌐 Website**](https://hrubymar.github.io/PolyMind/) ·
+[**⬇️ Download**](https://github.com/hrubymar/PolyMind/releases/latest) ·
+[**📦 All releases**](https://github.com/hrubymar/PolyMind/releases) ·
+[**☕ Buy me a coffee**](https://ko-fi.com/hrubymar)
 
-Potřebuješ Node.js 26+ (verze je zapsaná i v `.nvmrc`).
+</div>
+
+---
+
+PolyMind is an Electron app for Windows and Linux. Every service runs in a
+full Chromium panel with its own persistent session, so you sign in once —
+just like in a browser — and stay signed in across restarts. No API keys,
+no extra subscriptions: it wraps the official websites you already use.
+
+## ⬇️ Download
+
+Grab the latest installer from
+[**GitHub Releases**](https://github.com/hrubymar/PolyMind/releases/latest):
+
+| Platform | Package |
+| --- | --- |
+| 🪟 Windows | `PolyMind-Setup-<version>.exe` (NSIS installer) |
+| 🐧 Linux | `PolyMind-<version>.AppImage` or `polymind_<version>_amd64.deb` |
+
+Older versions live on the
+[releases page](https://github.com/hrubymar/PolyMind/releases).
+Once installed, PolyMind checks GitHub Releases on startup and every
+4 hours and offers updates in a banner at the top — one click downloads
+and installs the new version for your platform.
+
+## ✨ Highlights
+
+### 🎛️ One window, every AI
+- Pill toggles in the toolbar show or hide panels — all nine AIs at once
+  if you like, plus GitHub and Azure DevOps (Ctrl+1…9, in your chosen order)
+- Columns, rows or grid layouts with draggable, remembered dividers
+- Double-click a pill to open a panel full-screen; each panel remembers
+  its last page and has back / forward / reload / home controls (F5 reloads)
+- Hover a pill to see usage limits and reset times for that AI
+  (Claude, ChatGPT/Codex, Cursor, Grok and more)
+
+### 📣 Broadcast, follow up, relay
+The gradient **PolyMind pill** (first in the toolbar, Ctrl+0) opens a
+special column with the composer and send history. Pick your AIs, write
+once, send everywhere:
+
+- **New conversation** — the prompt starts a fresh thread in every
+  selected AI (in Muse, a new side chat) and is submitted for you
+- **Continue** — follow up in the current threads instead; a draft typed
+  in a panel is kept and your prompt is appended after it
+- **Relay** — the selected AIs take turns in pill order:
+  - *Critique & fix:* the first AI answers, the next critiques it, the
+    first one fixes it; rounds = how many critics rotate through
+  - *Debate:* two AIs argue opposite positions for a set number of rounds
+  - Answers are captured from the panels automatically, progress can be
+    stopped any time, and every turn lands in the history
+
+### 🕘 Connected history
+The last 100 sends are kept as **connected conversations**: follow-ups to
+the same set of AIs are grouped under the original entry (collapsed by
+default, expand with one click), including every relay turn. Search the
+history, reuse a prompt, or reopen the whole set of conversations with
+one click and keep going from there.
+
+### 🔀 Continue in another AI
+Every AI panel has a **Continue** button at the bottom. Hover it, pick
+another AI, and the whole conversation from the open screen is handed
+over as a new conversation with a "take over, summarize where we left
+off, suggest the next step" instruction. Very long conversations are
+trimmed to their beginning and end.
+
+### ⚙️ Settings subwindow
+- **General** — interface language (auto-detected, English by default,
+  16 languages including Czech and RTL), screen split
+- **AI** — button order and visibility, pill behaviour (side-by-side
+  panels or tabs)
+- **Development** — GitHub / Azure DevOps order and behaviour (panel or
+  full-screen switch); Dev buttons never mix with AI buttons, and the
+  separator hides when no Dev panel is visible
+- **Updates** — current version and a manual update check
+
+### 🩺 Diagnostics
+PolyMind writes a diagnostic log (`polymind.log` in the app data folder;
+path and open/reveal buttons are in Settings → General → Diagnostics).
+It records app start, send results for broadcast / relay / Continue,
+captured relay answers and panel errors, rotating at 2 MB — handy when
+something misbehaves and you want to send the log for analysis. It
+contains short excerpts of prompts and answers, so review it before
+sharing. Panels don't sleep in the background, and an idle Muse panel
+refreshes itself after 5 minutes so notifications and approval requests
+don't wait for a manual reload (can be turned off in Diagnostics).
+
+## 🚀 Run from source
+
+You need Node.js 26+ (also pinned in `.nvmrc`).
 
 ```bash
 npm install
 npm start
 ```
 
-Při prvním spuštění se v panelech přihlas jako v prohlížeči.
-Hesla aplikace nikam neposílá ani neukládá — drží si jen cookies
-session, stejně jako prohlížeč.
+Sign in to each panel on first launch, exactly as in a browser.
+PolyMind never sends or stores your passwords — it only keeps session
+cookies, like a browser does.
 
-## Sestavení instalátoru
+## 🔨 Build installers
 
 ```bash
-npm run dist:win     # Windows: NSIS instalátor (.exe)
+npm run dist:win     # Windows: NSIS installer (.exe)
 npm run dist:linux   # Linux: AppImage + .deb
 ```
 
-Ikona („orbitální jádro“) se před sestavením vygeneruje sama (`scripts/generate-icon.js`),
-takže v repozitáři žádný binární soubor není. Výsledek najdeš ve složce `dist/`. Windows instalátor je nejlepší
-sestavovat na Windows (na Linuxu by electron-builder potřeboval Wine),
-Linux balíčky zase na Linuxu. Jednodušší je GitHub Actions workflow
-(`.github/workflows/build.yml`): při každém pushi do `main` sestaví
-Windows instalátor i Linux balíčky, nabídne je ke stažení jako
-artifacts u daného běhu v záložce Actions a navíc z nich vytvoří
-GitHub Release `v<verze>` (pokud ještě neexistuje) — z něj si pak
-aplikace stahuje autoupdate. Aby autoupdate novou verzi poznal,
-musí se při vydání zvýšit `version` v `package.json`. Ručně jde
-workflow spustit tamtéž přes Run workflow.
+The icon (a gradient brain inside three orbit rings) is generated before
+the build by `scripts/generate-icon.js`, so no binary assets live in the
+repo. Output lands in `dist/`. Build Windows installers on Windows and
+Linux packages on Linux — or just use the GitHub Actions workflow
+(`.github/workflows/build.yml`): every push to `main` builds both,
+uploads them as run artifacts and publishes a GitHub Release
+`v<version>`, which is also where the in-app autoupdate downloads from.
+Bump `version` in `package.json` for the updater to notice a release.
 
-## Poznámky
+## 📝 Notes
 
-- Je to obal nad oficiálními weby. Jediná výjimka jsou procenta
-  využití limitů popsaná výše (neoficiální endpointy webového UI).
-  Odeslání zadání vyplní vstupní pole na webu dané AI a klikne na
-  odeslání; když web změní vzhled, může být potřeba upravit hledání pole.
-- Cursor na webu jsou cloud agenti (cursor.com/agents) — zadání tam
-  zakládá nového agenta, který může potřebovat vybraný repozitář.
-- Někteří poskytovatelé přihlášení (hlavně Google) občas blokují
-  přihlašování ve vložených prohlížečích. Pokud se ti to stane,
-  přihlas se přes e-mail, X účet, resp. Meta účet.
+- PolyMind is a shell around the official websites. Sending fills the
+  AI's input field on its web page and submits it; if a site redesigns
+  its UI, the field/button detection may need a tweak.
+- Usage percentages are read from the same endpoints the services' own
+  web UIs use, with your signed-in session in the panel. The data goes
+  nowhere else, but those endpoints are unofficial and may change.
+- Cursor on the web means cloud agents (cursor.com/agents) — a prompt
+  there starts a new agent, which may need a repository selected.
+- The Azure DevOps panel signs in via
+  `app.vssps.visualstudio.com/_signin` and lands on
+  [dev.azure.com](https://dev.azure.com/); Microsoft sign-in happens
+  inside the panel, not in your default browser.
+- Some identity providers (mainly Google) occasionally block sign-in in
+  embedded browsers. If that happens, sign in with e-mail, an X account
+  or a Meta account instead.
+- External links open in your system browser; sign-in windows stay
+  inside the app. Your panel selection and send targets are remembered.
+
+## ☕ Support
+
+PolyMind is free. If it saves you some tab-juggling, you can
+[**buy me a coffee on Ko-fi**](https://ko-fi.com/hrubymar) — thank you!
+
+<div align="center">
+
+[**🌐 hrubymar.github.io/PolyMind**](https://hrubymar.github.io/PolyMind/) ·
+[**⬇️ Latest release**](https://github.com/hrubymar/PolyMind/releases/latest) ·
+[**☕ Ko-fi**](https://ko-fi.com/hrubymar)
+
+*Many minds, one workspace.*
+
+</div>
