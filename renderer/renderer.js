@@ -984,7 +984,10 @@ function buildInjectScript(text, serviceId, mode = 'new') {
       let ok = true;
       lines.forEach((line, index) => {
         if (index > 0) {
-          if (!document.execCommand('insertParagraph', false, null)) {
+          // insertParagraph v Kimi editoru řádky stejně slepí; zalomení
+          // řádku (Shift+Enter ekvivalent) drží líp.
+          if (!document.execCommand('insertLineBreak', false, null) &&
+              !document.execCommand('insertParagraph', false, null)) {
             document.execCommand('insertText', false, '\\n');
           }
         }
@@ -1554,11 +1557,16 @@ function buildExtractScript() {
     // Některé weby (Kimi) mají odstavce v div/span, ne v <p>: přidat
     // listové textové bloky, jinak zachycení vidí jen nadpisy.
     const inlineTags = new Set(['A', 'STRONG', 'EM', 'CODE', 'SPAN', 'BR', 'B', 'I', 'SUP', 'SUB']);
-    const leaf = [...document.querySelectorAll('main div, main span, [role="main"] div')]
+    // Kimi nemá odpověď v <main> — z logu: snapshotBlocks 1–4 a zachycen
+    // jen nadpis odpovědi. Listové bloky proto hledat v celém dokumentu,
+    // jen vynechat navigaci, postranní panel a ovládací prvky.
+    const leaf = [...document.querySelectorAll('div, span')]
       .filter((el) => {
-        if (el.closest('nav, aside, header, footer, button, [role="navigation"]')) return false;
+        if (el.closest('nav, aside, header, footer, button, [role="navigation"], [role="menu"], [role="complementary"]')) return false;
         if (el.querySelector('textarea, [contenteditable], input, button')) return false;
         if ([...el.children].some((child) => !inlineTags.has(child.tagName))) return false;
+        const r = el.getBoundingClientRect();
+        if (r.width < 180 || r.height === 0) return false;
         const text = (el.innerText || el.textContent || '').trim();
         return text.length >= 40;
       });
