@@ -82,7 +82,7 @@ once, send everywhere:
   PolyMind waits for all their answers, and an **arbiter AI** you pick
   from the combo box compares and evaluates them: strengths and
   weaknesses per answer, a ranking, a winner, and a final synthesized
-  answer. The arbiter itself does not compete. **Show results** opens
+  answer. The arbiter can be any enabled AI, including one of the selected ones. **Show results** opens
   the prompt, a table of every answer with its response time, and the
   arbiter's summary table; the relay has the same button, showing the
   whole conversation turn by turn in one table

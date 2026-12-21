@@ -161,8 +161,12 @@ const showBoxes = {};
 const sendBoxes = {};
 
 // --- Panely ---------------------------------------------------------------
+// Panel (sloupec + webview) se vytváří až když je AI skutečně potřeba:
+// zobrazená, nebo se do ní posílá. Nezaškrtnutá AI se nevytváří
+// a nijak se nevolá (žádné načítání stránky, usage ani status poll).
 
-for (const svc of SERVICES) {
+function createPane(svc) {
+  if (panes[svc.id]) return views[svc.id];
   const pane = document.createElement('section');
   pane.className = 'pane';
   pane.id = `pane-${svc.id}`;
@@ -238,6 +242,27 @@ for (const svc of SERVICES) {
       if (act === 'close') closePane(svc);
     });
   });
+  if (svc.ai) {
+    view.addEventListener('did-finish-load', () => {
+      setTimeout(() => refreshUsage(svc), 2500);
+    });
+    const title = pane.querySelector('[data-usage-hover]');
+    if (title) attachUsageHover(title, svc);
+  }
+  return view;
+}
+function ensurePane(svc) {
+  if (!svc || !isEnabled(svc)) return null;
+  return createPane(svc);
+}
+function removePane(svc) {
+  if (panes[svc.id]) panes[svc.id].remove();
+  delete panes[svc.id];
+  delete views[svc.id];
+}
+// Při startu jen zobrazené a povolené panely.
+for (const svc of SERVICES) {
+  if (isEnabled(svc) && visible[svc.id]) createPane(svc);
 }
 
 // Dvojklik na pilulku: panel přes celou plochu panelů, stejně jako
@@ -349,6 +374,8 @@ function applyVisible() {
   // Pořadí: AI podle nastavení, GitHub a Azure DevOps za nimi.
   const orderOf = (svc) => settings.order.indexOf(svc.id);
   for (const svc of SERVICES) {
+    if (isShown(svc)) ensurePane(svc);
+    if (!panes[svc.id]) continue;
     panes[svc.id].style.order = orderOf(svc);
     panes[svc.id].classList.toggle('hidden', !isShown(svc));
     if (showBoxes[svc.id]) {
@@ -629,7 +656,10 @@ function renderOrder() {
       enabledBox.title = t('showInChoices');
       enabledBox.addEventListener('change', () => {
         settings.enabled[id] = enabledBox.checked;
-        if (!enabledBox.checked) visible[id] = false;
+        if (!enabledBox.checked) {
+          visible[id] = false;
+          removePane(svc);
+        }
         saveSettings();
         renderOrder();
         renderToggles();
@@ -885,7 +915,7 @@ function openHistorySet(entry) {
     visible[svc.id] = true;
     sendTo[svc.id] = true;
     if (target.url && isRememberedUrl(svc, target.url)) {
-      views[svc.id].loadURL(target.url);
+      ensurePane(svc)?.loadURL(target.url);
       opened++;
     }
   }
@@ -1423,7 +1453,8 @@ function buildSendScript() {
 }
 
 async function sendToService(svc, text, mode = 'new') {
-  const view = views[svc.id];
+  const view = ensurePane(svc);
+  if (!view) return { ok: false, detail: t('pickAi'), url: '' };
   const currentUrl = () => {
     try {
       const url = view.getURL();
@@ -1569,7 +1600,7 @@ function refreshEntryUrls(entry) {
       if (!target.ok) continue;
       const svc = SERVICES.find((svc2) => svc2.id === target.id);
       try {
-        const url = views[target.id].getURL();
+        const url = views[target.id] ? views[target.id].getURL() : '';
         if (svc && isRememberedUrl(svc, url) && url !== target.url) {
           target.url = url;
           changed = true;
@@ -1686,7 +1717,9 @@ function buildExtractScript() {
 }
 
 async function extractBlocks(svc) {
-  const raw = await views[svc.id].executeJavaScript(buildExtractScript());
+  const view = ensurePane(svc);
+  if (!view) return { blocks: [] };
+  const raw = await view.executeJavaScript(buildExtractScript());
   return typeof raw === 'string' ? JSON.parse(raw) : raw;
 }
 
@@ -2013,7 +2046,7 @@ async function continueConversation(source, target, btn) {
   btn.textContent = '…';
   statusEl.textContent = t('continueSending', { from: source.name, to: target.name });
   try {
-    const raw = await views[source.id].executeJavaScript(buildTranscriptScript());
+    const raw = await ensurePane(source).executeJavaScript(buildTranscriptScript());
     const data = typeof raw === 'string' ? JSON.parse(raw) : raw;
     let transcript = ((data && data.text) || '').trim();
     diag('continue-extract', {
@@ -2484,15 +2517,8 @@ function refreshAllUsage() {
   for (const svc of SERVICES) refreshUsage(svc);
 }
 
-// Po načtení panelu a pak každých 5 minut; navíc při najetí na pilulku.
-for (const svc of SERVICES) {
-  if (!svc.ai) continue;
-  views[svc.id].addEventListener('did-finish-load', () => {
-    setTimeout(() => refreshUsage(svc), 2500);
-  });
-  const title = panes[svc.id].querySelector('[data-usage-hover]');
-  if (title) attachUsageHover(title, svc);
-}
+// Usage se obnovuje po načtení panelu (v createPane), pak každých
+// 5 minut a při najetí na pilulku. Nevytvořené panely se nevolají.
 setInterval(refreshAllUsage, 5 * 60 * 1000);
 
 // --- Aktualizace ----------------------------------------------------------
@@ -2750,7 +2776,7 @@ function watchAllDone(services) {
 }
 
 // --- Arbitr -----------------------------------------------------------------
-// Zadání jde vybraným AI (arbitr nesoutěží), PolyMind počká na odpovědi
+// Zadání jde vybraným AI (arbitr může být i vybraná AI), PolyMind počká na odpovědi
 // a arbitr je porovná a zhodnotí v nové konverzaci.
 function arbiterTemplate(task, answers) {
   const list = answers.map((a, i) =>
@@ -2771,8 +2797,11 @@ function arbiterTemplate(task, answers) {
 }
 
 async function runArbiter(task, targets) {
-  const arbiter = SERVICES.find((svc) => svc.id === arbiterId && svc.ai);
-  const contestants = targets.filter((svc) => svc.id !== arbiterId);
+  // Arbitr je komparátor výstupů, ne soutěžící o vítězství: může to
+  // být jakákoliv povolená AI, klidně i jedna z vybraných.
+  const arbiter = SERVICES.find(
+    (svc) => svc.id === arbiterId && svc.ai && isEnabled(svc));
+  const contestants = targets;
   if (!arbiter || contestants.length < 2) {
     diag('arbiter-blocked', {
       arbiter: arbiterId,
@@ -2785,7 +2814,7 @@ async function runArbiter(task, targets) {
   const token = { cancelled: false };
   relayToken = token;
   fullService = null;
-  for (const svc of [...contestants, arbiter]) visible[svc.id] = true;
+  for (const svc of new Set([...contestants, arbiter])) visible[svc.id] = true;
   showOnMobile(contestants[0]);
   applyVisible();
   sendBtn.disabled = true;
@@ -2795,7 +2824,8 @@ async function runArbiter(task, targets) {
     taskLength: task.length, taskPreview: task.slice(0, 200),
   });
   const entry = recordHistory('arbiter', task,
-    [...contestants, arbiter].map((svc) => ({ svc, ok: false, url: '' })),
+    [...new Set([...contestants, arbiter])]
+      .map((svc) => ({ svc, ok: false, url: '' })),
     { arbiter: { id: arbiter.id } });
   const truncate = (text) => text.length > 10000 ? `${text.slice(0, 10000)}\n…` : text;
   const askOne = async (svc, prompt) => {
