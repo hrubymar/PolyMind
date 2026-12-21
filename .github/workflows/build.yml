@@ -29,7 +29,7 @@ jobs:
       - run: npm run dist
       - uses: actions/upload-artifact@v4
         with:
-          name: MyAIClient-${{ matrix.os }}
+          name: PolyMind-${{ matrix.os }}
           path: |
             dist/*.exe
             dist/*.AppImage
@@ -60,5 +60,5 @@ jobs:
             exit 0
           fi
           gh release create "v$version" artifacts/* \
-            --title "MyAIClient $version" \
+            --title "PolyMind $version" \
             --notes "Automaticky sestaveno z commitu ${{ github.sha }}. Nainstalovaná aplikace si aktualizace stahuje sama z těchto releases."
