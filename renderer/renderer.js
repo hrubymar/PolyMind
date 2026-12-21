@@ -57,8 +57,8 @@ let polymindOpen = localStorage.getItem('polymindOpen') !== null
   ? localStorage.getItem('polymindOpen') === '1'
   // Na mobilu je sloupec celoobrazovkový overlay; poprvé ukázat panel.
   : !IS_MOBILE && localStorage.getItem('composerOpen') !== '0';
-let polymindWidth = Math.min(640, Math.max(300,
-  parseInt(localStorage.getItem('polymindWidth') || '380', 10) || 380));
+let polymindWidth = Math.min(1100, Math.max(480,
+  parseInt(localStorage.getItem('polymindWidth') || '720', 10) || 720));
 // 'new' = nová konverzace, 'continue' = follow-up do aktuálních vláken.
 let composerMode = ['continue', 'relay', 'arbiter'].includes(localStorage.getItem('composerMode'))
   ? localStorage.getItem('composerMode') : 'new';
@@ -68,6 +68,7 @@ let relayStyle = localStorage.getItem('relayStyle') === 'debate' ? 'debate' : 'c
 let relayRounds = Math.min(10, Math.max(1,
   parseInt(localStorage.getItem('relayRounds') || '2', 10) || 2));
 // Historie broadcastů: [{ id, at, mode, prompt, targets: [{id, ok, url}] }]
+let conversationEntryId = null;
 let sendHistory = [];
 // Rozbalené podkonverzace v historii; výchozí stav je sbalený.
 const expandedHistory = new Set((() => {
@@ -833,7 +834,7 @@ columnDivider.addEventListener('pointerdown', (event) => {
   const startX = event.clientX;
   const startWidth = polymindWidth;
   const onMove = (moveEvent) => {
-    polymindWidth = Math.min(640, Math.max(300,
+    polymindWidth = Math.min(1100, Math.max(480,
       startWidth + moveEvent.clientX - startX));
     polymindColumn.style.width = `${polymindWidth}px`;
   };
@@ -846,9 +847,9 @@ columnDivider.addEventListener('pointerdown', (event) => {
   columnDivider.addEventListener('pointerup', onUp);
 });
 columnDivider.addEventListener('dblclick', () => {
-  polymindWidth = 380;
-  polymindColumn.style.width = '380px';
-  localStorage.setItem('polymindWidth', '380');
+  polymindWidth = 720;
+  polymindColumn.style.width = '720px';
+  localStorage.setItem('polymindWidth', '720');
 });
 
 document.getElementById('kofi-button').addEventListener('click', () => {
@@ -1073,6 +1074,11 @@ function renderHistory() {
       row.appendChild(sub);
     }
     row.append(targets, resultsBtn, openBtn, reuseBtn, deleteBtn);
+    if (entry.id === conversationEntryId) row.classList.add('selected');
+    row.addEventListener('click', (event) => {
+      if (event.target.closest('button')) return;
+      showConversation(entry);
+    });
     historyList.appendChild(row);
   }
 }
@@ -3173,3 +3179,56 @@ function showHistoryResults(entry) {
   }
   backdrop.hidden = false;
 }
+
+// --- Konverzace z historie v bublinách -------------------------------------
+// Klik na položku historie nahradí zadávání konverzací v bublinách;
+// tlačítko Výsledky dál ukazuje tabulku.
+let conversationEntry = null;
+function bubbleHtml(kind, who, text) {
+  return `<div class="bubble ${kind}">` +
+    (who ? `<span class="bubble-who">${escapeHtml(who)}</span>` : '') +
+    `<div>${renderMarkdownLite(text)}</div></div>`;
+}
+function showConversation(entry) {
+  conversationEntry = entry;
+  conversationEntryId = entry.id;
+  const bubbles = [bubbleHtml('me', '', entry.prompt)];
+  if (entry.mode === 'arbiter' && entry.result) {
+    for (const a of entry.result.answers || []) {
+      bubbles.push(bubbleHtml('ai',
+        `${a.name} · ${formatMs(a.ms)}`, a.answer));
+    }
+    bubbles.push(bubbleHtml('verdict',
+      `${t('modeArbiter')} · ${entry.result.arbiterName || ''}`,
+      entry.result.verdict || ''));
+  } else if (entry.mode === 'relay' && entry.result) {
+    for (const turn of entry.result.turns || []) {
+      bubbles.push(bubbleHtml('ai',
+        `${turn.name} · ${turn.step} · ${formatMs(turn.ms)}`,
+        turn.answer));
+    }
+  } else {
+    for (const f of entry.followUps || []) {
+      bubbles.push(bubbleHtml(
+        f.mode === 'continue' ? 'me' : 'ai', '', f.prompt));
+    }
+  }
+  document.getElementById('conversation-bubbles').innerHTML =
+    bubbles.join('');
+  document.getElementById('composer').hidden = true;
+  document.getElementById('conversation').hidden = false;
+  renderHistory();
+}
+function hideConversation() {
+  conversationEntry = null;
+  conversationEntryId = null;
+  document.getElementById('conversation').hidden = true;
+  document.getElementById('composer').hidden = false;
+  renderHistory();
+}
+document.getElementById('conversation-back')
+  .addEventListener('click', hideConversation);
+document.getElementById('conversation-results')
+  .addEventListener('click', () => {
+    if (conversationEntry) showHistoryResults(conversationEntry);
+  });

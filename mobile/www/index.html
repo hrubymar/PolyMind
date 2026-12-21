@@ -157,6 +157,15 @@
         <button id="polymind-close" class="pane-close" data-i18n-title="closePanel" title="Close panel">✕</button>
       </div>
       <div id="polymind-body">
+        <section id="history-panel">
+          <h3 data-i18n="history">History</h3>
+          <div id="history-tools">
+            <input id="history-search" type="search" data-i18n-placeholder="historySearch" placeholder="Search history…">
+            <button id="history-clear" data-i18n="clearHistory">Clear history</button>
+          </div>
+          <div id="history-list"></div>
+        </section>
+        <div id="composer-wrap">
         <section id="composer">
           <div id="mode-toggle" role="group" aria-label="Režim odeslání">
             <button id="mode-new" aria-pressed="true" data-i18n="modeNew">New conversation</button>
@@ -194,14 +203,15 @@
           <button id="relay-stop" hidden data-i18n="relayStop">Stop relay</button>
           <span id="status" role="status"></span>
         </section>
-        <section id="history-panel">
-          <h3 data-i18n="history">History</h3>
-          <div id="history-tools">
-            <input id="history-search" type="search" data-i18n-placeholder="historySearch" placeholder="Search history…">
-            <button id="history-clear" data-i18n="clearHistory">Clear history</button>
-          </div>
-          <div id="history-list"></div>
-        </section>
+          <section id="conversation" hidden>
+            <div id="conversation-head">
+              <button id="conversation-back" data-i18n="backToComposer">← New prompt</button>
+              <span class="spacer"></span>
+              <button id="conversation-results" data-i18n="historyResults">Results</button>
+            </div>
+            <div id="conversation-bubbles"></div>
+          </section>
+        </div>
       </div>
     </aside>
     <div id="column-divider" hidden></div>
