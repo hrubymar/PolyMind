@@ -630,3 +630,26 @@ webview { display: flex; width: 100%; height: 100%; min-height: 0; border: 0; ba
   padding: 2px 0;
 }
 .history-toggle:hover { color: inherit; text-decoration: underline; }
+
+/* Stav panelu na pilulce */
+.status-dot {
+  width: 8px; height: 8px; border-radius: 50%;
+  background: #4b5563; opacity: .55; flex: none;
+}
+.status-dot[data-state="generating"] {
+  background: #f59e0b; opacity: 1;
+  animation: status-pulse 1s ease-in-out infinite alternate;
+}
+.status-dot[data-state="done"] { background: #22c55e; opacity: 1; }
+.status-dot[data-state="login"] { background: #38bdf8; opacity: 1; }
+.status-dot[data-state="error"] { background: #ef4444; opacity: 1; }
+@keyframes status-pulse {
+  from { box-shadow: 0 0 2px #f59e0b; }
+  to { box-shadow: 0 0 10px #f59e0b; }
+}
+.resp-time { font-size: 11px; color: #9aa3b8; }
+.resp-time:empty { display: none; }
+#arbiter-config { display: flex; flex-direction: column; gap: 6px; }
+#arbiter-config[hidden] { display: none; }
+#arbiter-hint { margin: 0; font-size: 12px; color: #9aa3b8; }
+#mode-toggle button { padding: 6px 4px; font-size: 13px; }

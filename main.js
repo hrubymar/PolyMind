@@ -158,6 +158,15 @@ app.whenReady().then(() => {
     },
   });
   ipcMain.handle('app:version', () => app.getVersion());
+  ipcMain.on('app:notify', (_e, { title, body } = {}) => {
+    try {
+      const { Notification } = require('electron');
+      if (Notification.isSupported()) {
+        new Notification({ title: String(title || 'PolyMind'), body: String(body || '') }).show();
+      }
+    } catch { /* notifikace nejsou kritické */ }
+    writeLog('info', 'desktop-notify', { title, body });
+  });
   ipcMain.on('log:write', (_e, payload) => {
     if (!payload || typeof payload.event !== 'string') return;
     writeLog(payload.level || 'info', payload.event.slice(0, 80), payload.data);
@@ -202,11 +211,11 @@ app.whenReady().then(() => {
     const ses = contents.session;
     if (!ses.__polymindPermissions) {
       ses.__polymindPermissions = true;
-      // POZOR: 'notifications' záměrně nepovolujeme. Od verze 1.2.1,
-      // která je povolila, se žádosti o schválení v Muse panelu
-      // objevovaly až po ručním refreshi — web si nejspíš myslel, že
-      // notifikaci ukázal systém, a v stránce ji potlačil. Bez
-      // oprávnění se vrací původní chování s kartou přímo v chatu.
+      // POZOR: 'notifications' záměrně nepovolujeme, aby žádosti
+      // o schválení zůstávaly jako karta přímo v chatu. Problém
+      // s kartami až po refreshi byl hlášen už před 1.2.1, která
+      // notifikace povolila, takže příčina může být na straně
+      // Muse webu (postranní chat), ne PolyMind.
       const allowed = ['fullscreen', 'clipboard-sanitized-write'];
       ses.setPermissionRequestHandler((_wc, permission, callback) => {
         const grant = allowed.includes(permission);

@@ -150,6 +150,7 @@
             <button id="mode-new" aria-pressed="true" data-i18n="modeNew">New conversation</button>
             <button id="mode-continue" aria-pressed="false" data-i18n="modeContinue">Continue</button>
             <button id="mode-relay" aria-pressed="false" data-i18n="modeRelay">Relay</button>
+            <button id="mode-arbiter" aria-pressed="false" data-i18n="modeArbiter">Arbiter</button>
           </div>
           <div id="relay-config" hidden>
             <label class="relay-field">
@@ -164,6 +165,13 @@
               <input id="relay-rounds" type="number" min="1" max="10" step="1" value="2">
             </label>
             <p id="relay-hint" data-i18n="relayHint">The selected AIs take turns in the order of the pills. The first one answers, the next critiques, the first fixes it.</p>
+          </div>
+          <div id="arbiter-config" hidden>
+            <label class="relay-field">
+              <span data-i18n="arbiterLabel">Arbiter AI</span>
+              <select id="arbiter-select"></select>
+            </label>
+            <p id="arbiter-hint" data-i18n="arbiterHint">The prompt goes to the selected AIs, PolyMind waits for their answers, and the arbiter AI compares and evaluates them. The arbiter itself does not compete.</p>
           </div>
           <textarea id="prompt" rows="5" data-i18n-placeholder="promptPlaceholder" placeholder="Write your prompt…"></textarea>
           <span class="toolbar-label" data-i18n="sendTo">Send to:</span>

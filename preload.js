@@ -16,4 +16,5 @@ contextBridge.exposeInMainWorld('desktop', {
   getLogPath: () => ipcRenderer.invoke('log:path'),
   openLog: () => ipcRenderer.invoke('log:open'),
   showLogFolder: () => ipcRenderer.invoke('log:show'),
+  notify: (title, body) => ipcRenderer.send('app:notify', { title, body }),
 });

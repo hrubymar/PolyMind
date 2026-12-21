@@ -53,6 +53,11 @@ and installs the new version for your platform.
   its last page and has back / forward / reload / home controls (F5 reloads)
 - Hover a pill to see usage limits and reset times for that AI
   (Claude, ChatGPT/Codex, Cursor, Grok and more)
+- A status dot on each pill shows whether that AI is **generating**
+  (amber, pulsing), **done** (green, with the response time next to it),
+  **waiting for sign-in** (blue) or in an **error** state (red). When
+  every AI you sent to has finished, a desktop notification pops up
+  with their response times
 
 ### 📣 Broadcast, follow up, relay
 The gradient **PolyMind pill** (first in the toolbar, Ctrl+0) opens a
@@ -69,6 +74,12 @@ once, send everywhere:
   - *Debate:* two AIs argue opposite positions for a set number of rounds
   - Answers are captured from the panels automatically, progress can be
     stopped any time, and every turn lands in the history
+
+- **Arbiter** — the prompt goes to the selected AIs in parallel,
+  PolyMind waits for all their answers, and an **arbiter AI** you pick
+  from the combo box compares and evaluates them: strengths and
+  weaknesses per answer, a ranking, a winner, and a final synthesized
+  answer. The arbiter itself does not compete
 
 ### 🕘 Connected history
 The last 100 sends are kept as **connected conversations**: follow-ups to

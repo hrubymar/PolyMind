@@ -55,8 +55,9 @@ let polymindOpen = localStorage.getItem('polymindOpen') !== null
 let polymindWidth = Math.min(640, Math.max(300,
   parseInt(localStorage.getItem('polymindWidth') || '380', 10) || 380));
 // 'new' = nová konverzace, 'continue' = follow-up do aktuálních vláken.
-let composerMode = ['continue', 'relay'].includes(localStorage.getItem('composerMode'))
+let composerMode = ['continue', 'relay', 'arbiter'].includes(localStorage.getItem('composerMode'))
   ? localStorage.getItem('composerMode') : 'new';
+let arbiterId = localStorage.getItem('arbiterId') || 'Muse';
 let relayStyle = localStorage.getItem('relayStyle') === 'debate' ? 'debate' : 'chain';
 let relayRounds = Math.min(10, Math.max(1,
   parseInt(localStorage.getItem('relayRounds') || '2', 10) || 2));
@@ -442,6 +443,15 @@ function makeToggle(container, svc, state, onChange, withUsage = false) {
   name.className = 'toggle-name';
   name.textContent = svc.name;
   label.append(box, dot, name);
+  if (withUsage && svc.ai) {
+    label.dataset.svc = svc.id;
+    const statusDot = document.createElement('span');
+    statusDot.className = 'status-dot';
+    statusDot.dataset.state = 'idle';
+    const respTime = document.createElement('span');
+    respTime.className = 'resp-time';
+    label.append(statusDot, respTime);
+  }
   if (withUsage) {
     if (svc.ai) attachUsageHover(label, svc);
     label.title = t('pillTitle');
@@ -756,7 +766,10 @@ document.getElementById('kofi-button').addEventListener('click', () => {
 const modeNewBtn = document.getElementById('mode-new');
 const modeContinueBtn = document.getElementById('mode-continue');
 const modeRelayBtn = document.getElementById('mode-relay');
+const modeArbiterBtn = document.getElementById('mode-arbiter');
 const relayConfigEl = document.getElementById('relay-config');
+const arbiterConfigEl = document.getElementById('arbiter-config');
+const arbiterSelectEl = document.getElementById('arbiter-select');
 const relayStyleEl = document.getElementById('relay-style');
 const relayRoundsEl = document.getElementById('relay-rounds');
 const historyList = document.getElementById('history-list');
@@ -766,18 +779,43 @@ function applyComposerMode() {
   modeNewBtn.setAttribute('aria-pressed', String(composerMode === 'new'));
   modeContinueBtn.setAttribute('aria-pressed', String(composerMode === 'continue'));
   modeRelayBtn.setAttribute('aria-pressed', String(composerMode === 'relay'));
+  modeArbiterBtn.setAttribute('aria-pressed', String(composerMode === 'arbiter'));
   relayConfigEl.hidden = composerMode !== 'relay';
+  arbiterConfigEl.hidden = composerMode !== 'arbiter';
   promptEl.placeholder = t(composerMode === 'continue' ? 'promptPlaceholderContinue'
-    : composerMode === 'relay' ? 'promptPlaceholderRelay' : 'promptPlaceholder');
+    : composerMode === 'relay' ? 'promptPlaceholderRelay'
+    : composerMode === 'arbiter' ? 'promptPlaceholderArbiter' : 'promptPlaceholder');
   localStorage.setItem('composerMode', composerMode);
 }
 function setComposerMode(mode) {
-  composerMode = ['continue', 'relay'].includes(mode) ? mode : 'new';
+  composerMode = ['continue', 'relay', 'arbiter'].includes(mode) ? mode : 'new';
   applyComposerMode();
 }
 modeNewBtn.addEventListener('click', () => setComposerMode('new'));
 modeContinueBtn.addEventListener('click', () => setComposerMode('continue'));
 modeRelayBtn.addEventListener('click', () => setComposerMode('relay'));
+modeArbiterBtn.addEventListener('click', () => setComposerMode('arbiter'));
+function renderArbiterOptions() {
+  const ordered = settings.order
+    .map((id) => SERVICES.find((svc) => svc.id === id))
+    .filter((svc) => svc && svc.ai && isEnabled(svc));
+  arbiterSelectEl.innerHTML = '';
+  for (const svc of ordered) {
+    const option = document.createElement('option');
+    option.value = svc.id;
+    option.textContent = svc.name;
+    arbiterSelectEl.appendChild(option);
+  }
+  if (!ordered.some((svc) => svc.id === arbiterId) && ordered.length) {
+    arbiterId = ordered[0].id;
+  }
+  arbiterSelectEl.value = arbiterId;
+}
+arbiterSelectEl.addEventListener('change', () => {
+  arbiterId = arbiterSelectEl.value;
+  localStorage.setItem('arbiterId', arbiterId);
+});
+renderArbiterOptions();
 relayStyleEl.value = relayStyle;
 relayRoundsEl.value = String(relayRounds);
 relayStyleEl.addEventListener('change', () => {
@@ -859,7 +897,9 @@ function renderHistory() {
     const when = new Date(entry.at);
     const modeLabel = entry.mode === 'relay'
       ? `${t('modeRelay')} · ${t(entry.relay && entry.relay.style === 'debate' ? 'relayDebate' : 'relayChain')}`
-      : t(entry.mode === 'continue' ? 'modeContinue' : 'modeNew');
+      : entry.mode === 'arbiter'
+        ? `${t('modeArbiter')}${entry.arbiter ? ` · ${serviceName(entry.arbiter.id)}` : ''}`
+        : t(entry.mode === 'continue' ? 'modeContinue' : 'modeNew');
     const followCount = (entry.followUps || []).length;
     meta.textContent = `${Number.isNaN(when.getTime()) ? '' : when.toLocaleString(currentLocale)} · ${modeLabel}` +
       (followCount ? ` · ${t('followUps', { count: followCount })}` : '');
@@ -1379,6 +1419,7 @@ async function sendToService(svc, text, mode = 'new') {
     } catch { /* stránka se ještě načítá */ }
     return { ok: false, detail: `fill: ${err.message || err}`, url: currentUrl() };
   }
+  if (filled.ok) markGenerating(svc);
   if (!filled.ok) {
     diag('inject-failed', {
       service: svc.id, mode, detail: filled.detail,
@@ -1981,6 +2022,10 @@ async function sendPrompt() {
     await runRelay(text, targets);
     return;
   }
+  if (composerMode === 'arbiter') {
+    await runArbiter(text, targets);
+    return;
+  }
 
   // Cílové AI musí být vidět, ať je vidět, co se v nich děje.
   fullService = null;
@@ -2009,6 +2054,7 @@ async function sendPrompt() {
   statusEl.textContent = results.join(' · ');
 
   recordHistory(mode, text, outcomes);
+  watchAllDone(outcomes.filter((o) => o.ok).map((o) => o.svc));
 
   setTimeout(() => targets.forEach(refreshUsage), 3000);
   sendBtn.disabled = false;
@@ -2518,3 +2564,259 @@ setInterval(async () => {
   lastMuseLoadAt = Date.now();
   view.reload();
 }, 60 * 1000);
+
+// --- Stav panelů ------------------------------------------------------------
+// Tečka na pilulce: generuje (oranžová, pulzuje) / hotovo (zelená) /
+// čeká na přihlášení (modrá) / chyba (červená). U hotového panelu je
+// vidět čas poslední odpovědi. Stav se zjišťuje dotazem do panelu
+// každé 2,5 s (tlačítko Stop, přihlašovací pole/tlačítko, chybový text).
+const panelState = {}; // id -> { state, generatingSince, lastMs }
+function formatMs(ms) {
+  if (!ms && ms !== 0) return '';
+  return ms < 60000 ? `${Math.round(ms / 1000)} s`
+    : `${Math.floor(ms / 60000)}:${String(Math.round((ms % 60000) / 1000)).padStart(2, '0')}`;
+}
+function setPanelState(svc, state) {
+  const entry = panelState[svc.id] || (panelState[svc.id] = { state: 'idle' });
+  if (state === 'generating' && entry.state !== 'generating') {
+    entry.generatingSince = entry.generatingSince || Date.now();
+  }
+  if (state !== 'generating' && entry.state === 'generating' &&
+      entry.generatingSince) {
+    entry.lastMs = Date.now() - entry.generatingSince;
+    entry.generatingSince = null;
+    if (state === 'idle') state = 'done';
+    diag('panel-done', { service: svc.id, ms: entry.lastMs });
+  }
+  entry.state = state;
+  updatePillStatus(svc);
+}
+function markGenerating(svc) {
+  const entry = panelState[svc.id] || (panelState[svc.id] = { state: 'idle' });
+  entry.generatingSince = Date.now();
+  entry.state = 'generating';
+  updatePillStatus(svc);
+}
+function updatePillStatus(svc) {
+  const entry = panelState[svc.id];
+  if (!entry) return;
+  const pill = showToggles.querySelector(`.toggle[data-svc="${svc.id}"]`);
+  if (!pill) return;
+  const dot = pill.querySelector('.status-dot');
+  const time = pill.querySelector('.resp-time');
+  if (dot) {
+    dot.dataset.state = entry.state;
+    const label = t(entry.state === 'generating' ? 'statusGenerating'
+      : entry.state === 'done' ? 'statusDone'
+      : entry.state === 'login' ? 'statusLogin'
+      : entry.state === 'error' ? 'statusError' : 'statusIdle');
+    dot.title = entry.lastMs ? `${label} · ${formatMs(entry.lastMs)}` : label;
+  }
+  if (time) {
+    time.textContent = entry.state === 'done' && entry.lastMs
+      ? formatMs(entry.lastMs) : '';
+  }
+}
+function buildStatusScript() {
+  return `(() => {
+    const visible = (el) => {
+      const r = el.getBoundingClientRect();
+      return r.width > 0 && r.height > 0;
+    };
+    const buttons = [...document.querySelectorAll('button, [role="button"], a')]
+      .filter(visible);
+    const labelOf = (b) => ((b.getAttribute('aria-label') || '') + ' ' +
+      (b.title || '') + ' ' + (b.textContent || '') + ' ' +
+      (typeof b.className === 'string' ? b.className : '')).toLowerCase();
+    const generating = buttons.some((b) =>
+      /stop|zastavit|přerušit|arrêter|detener|parar|остановить/.test(labelOf(b)));
+    const password = [...document.querySelectorAll('input[type="password"]')]
+      .some(visible);
+    const loginButton = buttons.some((b) =>
+      /^(sign in|log in|login|přihlásit|přihlášení|anmelden|se connecter|iniciar sesión)/.test(
+        labelOf(b).trim()));
+    const loginUrl = /login|signin|sign-in|auth/.test(location.pathname);
+    const errorText = /something went wrong|an error occurred|něco se pokazilo|došlo k chybě/i
+      .test(document.body ? document.body.innerText.slice(0, 4000) : '');
+    return JSON.stringify({
+      generating,
+      login: password || (loginButton && loginUrl) || (loginUrl && !generating),
+      error: errorText && !generating,
+    });
+  })()`;
+}
+setInterval(async () => {
+  for (const svc of SERVICES) {
+    if (!svc.ai || !isEnabled(svc) || !views[svc.id]) continue;
+    try {
+      const raw = await views[svc.id].executeJavaScript(buildStatusScript());
+      const data = typeof raw === 'string' ? JSON.parse(raw) : raw;
+      const entry = panelState[svc.id];
+      if (data.generating) setPanelState(svc, 'generating');
+      else if (data.login) setPanelState(svc, 'login');
+      else if (data.error) setPanelState(svc, 'error');
+      else if (entry && entry.state === 'generating') setPanelState(svc, 'done');
+      else if (entry && ['login', 'error'].includes(entry.state)) {
+        setPanelState(svc, 'idle');
+      }
+    } catch { /* panel se načítá */ }
+  }
+}, 2500);
+
+// Po odeslání hlídat, až všechny vybrané AI doběhnou, a poslat
+// desktopovou notifikaci s časy odpovědí.
+function watchAllDone(services) {
+  if (!services.length) return;
+  const started = Date.now();
+  const timer = setInterval(() => {
+    if (Date.now() - started > 15 * 60 * 1000) { clearInterval(timer); return; }
+    const states = services.map((svc) => panelState[svc.id]);
+    const anyGenerating = states.some((e) => e && e.state === 'generating');
+    const allDone = states.every((e) => e && e.state === 'done');
+    if (!anyGenerating && allDone) {
+      clearInterval(timer);
+      const times = services
+        .map((svc) => `${svc.name} ${formatMs(panelState[svc.id].lastMs)}`)
+        .join(' · ');
+      diag('all-done', { services: services.map((s) => s.id), times });
+      window.desktop?.notify?.(t('notifyAllDoneTitle'),
+        t('notifyAllDoneBody', {
+          names: services.map((s) => s.name).join(', '), times,
+        }));
+    }
+  }, 2000);
+}
+
+// --- Arbitr -----------------------------------------------------------------
+// Zadání jde vybraným AI (arbitr nesoutěží), PolyMind počká na odpovědi
+// a arbitr je porovná a zhodnotí v nové konverzaci.
+function arbiterTemplate(task, answers) {
+  const list = answers.map((a, i) =>
+    `--- ${i + 1}. ${a.svc.name} ---\n${a.answer}`).join('\n\n');
+  if (currentLocale === 'cs') {
+    return `Jsi arbitr. Níže je zadání a odpovědi několika AI na něj.\n\n` +
+      `Zadání:\n${task}\n\nOdpovědi:\n${list}\n\n` +
+      'Porovnej odpovědi: správnost, úplnost, jasnost a praktickou použitelnost. ' +
+      'U každé stručně napiš silné a slabé stránky, seřaď je od nejlepší po nejhorší, ' +
+      'vyber vítěze a na závěr napiš vlastní finální odpověď, která spojí to nejlepší.';
+  }
+  return `You are the arbiter. Below is a task and several AIs' answers to it.\n\n` +
+    `Task:\n${task}\n\nAnswers:\n${list}\n\n` +
+    'Compare the answers: correctness, completeness, clarity and practical ' +
+    'usefulness. For each, briefly list strengths and weaknesses, rank them ' +
+    'best to worst, pick a winner, and finish with your own final answer ' +
+    'combining the best parts.';
+}
+
+async function runArbiter(task, targets) {
+  const arbiter = SERVICES.find((svc) => svc.id === arbiterId && svc.ai);
+  const contestants = targets.filter((svc) => svc.id !== arbiterId);
+  if (!arbiter || contestants.length < 2) {
+    statusEl.textContent = t('arbiterNeedTwo');
+    return;
+  }
+  const token = { cancelled: false };
+  relayToken = token;
+  fullService = null;
+  for (const svc of [...contestants, arbiter]) visible[svc.id] = true;
+  applyVisible();
+  sendBtn.disabled = true;
+  relayStopBtn.hidden = false;
+  diag('arbiter-start', {
+    arbiter: arbiter.id, contestants: contestants.map((s) => s.id),
+    taskLength: task.length, taskPreview: task.slice(0, 200),
+  });
+  const entry = recordHistory('arbiter', task,
+    [...contestants, arbiter].map((svc) => ({ svc, ok: false, url: '' })),
+    { arbiter: { id: arbiter.id } });
+  const truncate = (text) => text.length > 10000 ? `${text.slice(0, 10000)}\n…` : text;
+  const askOne = async (svc, prompt) => {
+    let before = new Set();
+    try {
+      before = new Set((await extractBlocks(svc)).blocks || []);
+    } catch { /* diff od prázdna */ }
+    const started = Date.now();
+    const result = await sendToService(svc, prompt, 'new');
+    diag('send-result', {
+      service: svc.id, mode: 'new', ok: !!result.ok,
+      detail: result.detail, url: result.url, via: 'arbiter',
+    }, result.ok ? 'info' : 'warn');
+    const target = entry.targets.find((t2) => t2.id === svc.id);
+    if (target) {
+      target.ok = !!result.ok;
+      if (result.url) target.url = result.url;
+    }
+    if (!result.ok) {
+      const err = new Error(result.detail || '');
+      err.svc = svc;
+      throw err;
+    }
+    const answer = await waitForAnswer(svc, prompt, before, token);
+    return { svc, answer, ms: Date.now() - started };
+  };
+  try {
+    statusEl.textContent = t('arbiterWaiting', {
+      names: contestants.map((s) => s.name).join(', '),
+    });
+    const settled = await Promise.allSettled(
+      contestants.map((svc) => askOne(svc, task)));
+    if (token.cancelled) throw { cancelled: true };
+    const answers = [];
+    for (const result of settled) {
+      if (result.status === 'fulfilled') {
+        answers.push(result.value);
+        entry.followUps.push({
+          at: new Date().toISOString(), mode: 'arbiter',
+          prompt: `${result.value.svc.name} · ${formatMs(result.value.ms)}: ` +
+            result.value.answer.slice(0, 800),
+        });
+      }
+    }
+    if (answers.length < 2) {
+      const failed = settled.find((r) => r.status === 'rejected');
+      throw failed ? failed.reason : new Error(t('arbiterNeedTwo'));
+    }
+    saveHistory();
+    renderHistory();
+    statusEl.textContent = t('arbiterJudging', { name: arbiter.name });
+    const verdict = await askOne(arbiter, arbiterTemplate(task,
+      answers.map((a) => ({ svc: a.svc, answer: truncate(a.answer) }))));
+    entry.followUps.push({
+      at: new Date().toISOString(), mode: 'arbiter',
+      prompt: `${arbiter.name} · ${t('modeArbiter')} · ${formatMs(verdict.ms)}: ` +
+        verdict.answer.slice(0, 800),
+    });
+    entry.updatedAt = new Date().toISOString();
+    saveHistory();
+    renderHistory();
+    diag('arbiter-done', {
+      arbiter: arbiter.id,
+      times: answers.map((a) => `${a.svc.id}:${Math.round(a.ms / 1000)}s`),
+      verdictMs: verdict.ms,
+    });
+    statusEl.textContent = t('arbiterDone', { name: arbiter.name });
+    promptEl.value = '';
+    window.desktop?.notify?.(t('notifyAllDoneTitle'),
+      t('arbiterDone', { name: arbiter.name }));
+  } catch (err) {
+    if (err && err.cancelled) {
+      diag('arbiter-cancelled', {});
+      statusEl.textContent = t('relayCancelled');
+    } else {
+      diag('arbiter-failed', {
+        service: err && err.svc ? err.svc.id : null,
+        detail: (err && err.message) || String(err),
+      }, 'warn');
+      statusEl.textContent = t('arbiterFailed', {
+        name: err && err.svc ? err.svc.name : '?',
+        detail: (err && err.message) || String(err),
+      });
+    }
+  } finally {
+    relayToken = null;
+    relayStopBtn.hidden = true;
+    sendBtn.disabled = false;
+    refreshEntryUrls(entry);
+    setTimeout(() => [...contestants, arbiter].forEach(refreshUsage), 3000);
+  }
+}
