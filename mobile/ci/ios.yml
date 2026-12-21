@@ -1,4 +1,4 @@
-# PolyMind pro iOS: nepodepsaná IPA jako artifact běhu.
+# PolyMind pro iOS: nepodepsaná IPA jako artifact běhu a příloha releasu.
 # Nepodepsanou IPA nejde nainstalovat přímo; instaluje se přes
 # AltStore/SideStore (podepíše ji tvým Apple ID na 7 dní), nebo
 # po přidání Apple Developer certifikátu jako secretu.
@@ -12,7 +12,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: ios-${{ github.ref }}
@@ -63,3 +63,20 @@ jobs:
           name: PolyMind-ios
           path: PolyMind-*-ios-unsigned.ipa
           if-no-files-found: error
+
+      # APK/IPA patří i do GitHub Release vedle desktop instalátorů.
+      # Release zakládá desktop build, který může doběhnout později,
+      # proto se na něj čeká (max ~25 minut); artifact výše je
+      # uložený v každém případě.
+      - name: Přiložit IPA k releasu
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(node -p "require('./package.json').version")
+          for i in $(seq 1 50); do
+            if gh release view "v$version" >/dev/null 2>&1; then break; fi
+            echo "Release v$version ještě neexistuje, čekám na desktop build…"
+            sleep 30
+          done
+          gh release upload "v$version" "PolyMind-$version-ios-unsigned.ipa" --clobber

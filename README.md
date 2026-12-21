@@ -37,8 +37,8 @@ Grab the latest installer from
 | --- | --- |
 | 🪟 Windows | `PolyMind-Setup-<version>.exe` (NSIS installer) |
 | 🐧 Linux | `PolyMind-<version>.AppImage` or `polymind_<version>_amd64.deb` |
-| 🤖 Android | `PolyMind-<version>-android.apk` (Actions artifact, sideload) |
-| 🍎 iOS | `PolyMind-<version>-ios-unsigned.ipa` (Actions artifact, AltStore/SideStore) |
+| 🤖 Android | `PolyMind-<version>-android.apk` (sideload) |
+| 🍎 iOS | `PolyMind-<version>-ios-unsigned.ipa` (AltStore/SideStore) |
 
 Older versions live on the
 [releases page](https://github.com/hrubymar/PolyMind/releases).
@@ -160,8 +160,9 @@ computer); Settings → General can switch to the mobile sites.
 
 Mobile builds run in GitHub Actions (`mobile/ci/android.yml` and
 `mobile/ci/ios.yml`, copied to `.github/workflows/`): every push to
-`main` produces an Android APK and an unsigned iOS IPA as run
-artifacts. The native projects are generated at build time by
+`main` produces an Android APK and an unsigned iOS IPA, attached to
+the same GitHub Release as the desktop installers (and kept as run
+artifacts too). The native projects are generated at build time by
 `mobile/scripts/prepare-native.mjs` (Capacitor + the
 `PolyMindWebViews` plugin in `mobile/native/`), so no binary assets
 live in the repo. To build locally:
