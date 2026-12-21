@@ -2703,15 +2703,15 @@ function arbiterTemplate(task, answers) {
     return `Jsi arbitr. Níže je zadání a odpovědi několika AI na něj.\n\n` +
       `Zadání:\n${task}\n\nOdpovědi:\n${list}\n\n` +
       'Porovnej odpovědi: správnost, úplnost, jasnost a praktickou použitelnost. ' +
-      'U každé stručně napiš silné a slabé stránky, seřaď je od nejlepší po nejhorší, ' +
-      'vyber vítěze a na závěr napiš vlastní finální odpověď, která spojí to nejlepší.';
+      'Začni markdown tabulkou shrnutí se sloupci AI | Pořadí | Silné stránky | Slabé stránky, ' +
+      'pak vyber vítěze a na závěr napiš vlastní finální odpověď, která spojí to nejlepší.';
   }
   return `You are the arbiter. Below is a task and several AIs' answers to it.\n\n` +
     `Task:\n${task}\n\nAnswers:\n${list}\n\n` +
     'Compare the answers: correctness, completeness, clarity and practical ' +
-    'usefulness. For each, briefly list strengths and weaknesses, rank them ' +
-    'best to worst, pick a winner, and finish with your own final answer ' +
-    'combining the best parts.';
+    'usefulness. Start with a markdown summary table with columns ' +
+    'AI | Rank | Strengths | Weaknesses, then pick a winner and finish ' +
+    'with your own final answer combining the best parts.';
 }
 
 async function runArbiter(task, targets) {
@@ -2800,6 +2800,16 @@ async function runArbiter(task, targets) {
     entry.updatedAt = new Date().toISOString();
     saveHistory();
     renderHistory();
+    saveArbiterResult({
+      at: new Date().toISOString(),
+      task,
+      arbiterName: arbiter.name,
+      answers: answers.map((a) => ({
+        name: a.svc.name, ms: a.ms, answer: a.answer,
+      })),
+      verdict: verdict.answer,
+      verdictMs: verdict.ms,
+    });
     diag('arbiter-done', {
       arbiter: arbiter.id,
       times: answers.map((a) => `${a.svc.id}:${Math.round(a.ms / 1000)}s`),
@@ -2831,3 +2841,89 @@ async function runArbiter(task, targets) {
     setTimeout(() => [...contestants, arbiter].forEach(refreshUsage), 3000);
   }
 }
+
+// --- Stránka výsledků arbitra ----------------------------------------------
+// Poslední běh arbitra se ukládá, tlačítko Zobrazit výsledky otevře
+// stránku: zadaný prompt, tabulka odpovědí a shrnutí arbitra.
+let arbiterResult = null;
+try {
+  arbiterResult = JSON.parse(localStorage.getItem('arbiterResult') || 'null');
+} catch { arbiterResult = null; }
+function saveArbiterResult(result) {
+  arbiterResult = result;
+  try {
+    localStorage.setItem('arbiterResult', JSON.stringify(result));
+  } catch { /* příliš velké odpovědi, zůstane jen v paměti */ }
+}
+const escapeHtml = (text) => String(text || '')
+  .replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+// Jednoduchý markdown: odstavce, nadpisy, tučné, odrážky a tabulky.
+function renderMarkdownLite(text) {
+  const lines = String(text || '').split('\n');
+  const html = [];
+  let table = null;
+  const flushTable = () => {
+    if (!table) return;
+    const [head, ...rows] = table;
+    html.push('<table class="arbiter-table"><thead><tr>' +
+      head.map((c) => `<th>${c}</th>`).join('') + '</tr></thead><tbody>' +
+      rows.map((r) => '<tr>' + r.map((c) => `<td>${c}</td>`).join('') + '</tr>').join('') +
+      '</tbody></table>');
+    table = null;
+  };
+  const inline = (line) => escapeHtml(line)
+    .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
+    .replace(/`([^`]+)`/g, '<code>$1</code>');
+  for (const raw of lines) {
+    const line = raw.trim();
+    if (/^\|.*\|$/.test(line)) {
+      if (/^\|[\s:|-]+\|$/.test(line)) continue;
+      const cells = line.slice(1, -1).split('|').map((c) => inline(c.trim()));
+      (table = table || []).push(cells);
+      continue;
+    }
+    flushTable();
+    if (!line) continue;
+    const heading = line.match(/^#{1,4}\s+(.*)$/);
+    if (heading) html.push(`<h4>${inline(heading[1])}</h4>`);
+    else if (/^[-*]\s+/.test(line)) html.push(`<p>• ${inline(line.replace(/^[-*]\s+/, ''))}</p>`);
+    else html.push(`<p>${inline(line)}</p>`);
+  }
+  flushTable();
+  return html.join('');
+}
+function showArbiterResults() {
+  const backdrop = document.getElementById('arbiter-backdrop');
+  const body = document.getElementById('arbiter-results-body');
+  if (!arbiterResult) {
+    body.innerHTML = `<p>${escapeHtml(t('arbiterNoResults'))}</p>`;
+  } else {
+    const r = arbiterResult;
+    const rows = (r.answers || []).map((a) =>
+      `<tr><td><strong>${escapeHtml(a.name)}</strong></td>` +
+      `<td>${escapeHtml(formatMs(a.ms))}</td>` +
+      `<td class="answer">${escapeHtml(a.answer)}</td></tr>`).join('');
+    body.innerHTML =
+      `<h3>${escapeHtml(t('arbiterPrompt'))}</h3>` +
+      `<div class="arbiter-prompt">${escapeHtml(r.task)}</div>` +
+      `<h3>${escapeHtml(t('arbiterAnswers'))}</h3>` +
+      `<table class="arbiter-table"><thead><tr>` +
+      `<th>${escapeHtml(t('arbiterColAi'))}</th>` +
+      `<th>${escapeHtml(t('arbiterColTime'))}</th>` +
+      `<th>${escapeHtml(t('arbiterColAnswer'))}</th></tr></thead>` +
+      `<tbody>${rows}</tbody></table>` +
+      `<h3>${escapeHtml(t('arbiterSummary'))} (${escapeHtml(r.arbiterName || '')})</h3>` +
+      `<div class="arbiter-summary">${renderMarkdownLite(r.verdict || '')}</div>`;
+  }
+  backdrop.hidden = false;
+}
+document.getElementById('arbiter-show')
+  .addEventListener('click', showArbiterResults);
+document.getElementById('arbiter-results-close')
+  .addEventListener('click', () => {
+    document.getElementById('arbiter-backdrop').hidden = true;
+  });
+document.getElementById('arbiter-backdrop')
+  .addEventListener('click', (event) => {
+    if (event.target.id === 'arbiter-backdrop') event.target.hidden = true;
+  });

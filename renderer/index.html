@@ -60,6 +60,16 @@
     <button id="update-dismiss" data-i18n-title="hideUntilNextCheck" title="Hide until next check">✕</button>
   </section>
 
+  <div id="arbiter-backdrop" hidden>
+    <section id="arbiter-results" role="dialog" aria-modal="true" aria-labelledby="arbiter-results-title">
+      <div id="arbiter-results-head">
+        <h2 id="arbiter-results-title" data-i18n="arbiterResults">Arbiter results</h2>
+        <span class="spacer"></span>
+        <button id="arbiter-results-close" data-i18n-title="closePanel" title="Close">✕</button>
+      </div>
+      <div id="arbiter-results-body"></div>
+    </section>
+  </div>
   <div id="settings-backdrop" hidden>
     <section id="settings" role="dialog" aria-modal="true" aria-labelledby="settings-title">
       <div id="settings-head">
@@ -171,6 +181,7 @@
               <span data-i18n="arbiterLabel">Arbiter AI</span>
               <select id="arbiter-select"></select>
             </label>
+            <button id="arbiter-show" data-i18n="arbiterShow">Show results</button>
             <p id="arbiter-hint" data-i18n="arbiterHint">The prompt goes to the selected AIs, PolyMind waits for their answers, and the arbiter AI compares and evaluates them. The arbiter itself does not compete.</p>
           </div>
           <textarea id="prompt" rows="5" data-i18n-placeholder="promptPlaceholder" placeholder="Write your prompt…"></textarea>
