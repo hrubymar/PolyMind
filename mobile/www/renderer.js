@@ -1022,6 +1022,10 @@ function renderHistory() {
     openBtn.disabled = !entry.targets.some((target) => target.url);
     openBtn.addEventListener('click', () => openHistorySet(entry));
 
+    const resultsBtn = document.createElement('button');
+    resultsBtn.textContent = t('historyResults');
+    resultsBtn.addEventListener('click', () => showHistoryResults(entry));
+
     const reuseBtn = document.createElement('button');
     reuseBtn.textContent = t('reusePrompt');
     reuseBtn.addEventListener('click', () => reuseHistoryPrompt(entry));
@@ -1068,7 +1072,7 @@ function renderHistory() {
       sub.append(subMeta, subPrompt);
       row.appendChild(sub);
     }
-    row.append(targets, openBtn, reuseBtn, deleteBtn);
+    row.append(targets, resultsBtn, openBtn, reuseBtn, deleteBtn);
     historyList.appendChild(row);
   }
 }
@@ -1926,6 +1930,7 @@ async function runRelay(topic, targets) {
       ms: Date.now() - turnStart, answer,
     });
     saveRelayResult(relayResultData);
+    entry.result = relayResultData;
     entry.followUps.push({
       at: new Date().toISOString(),
       mode: 'relay',
@@ -2922,7 +2927,7 @@ async function runArbiter(task, targets) {
     entry.updatedAt = new Date().toISOString();
     saveHistory();
     renderHistory();
-    saveArbiterResult({
+    const arbiterResultData = {
       at: new Date().toISOString(),
       task,
       arbiterName: arbiter.name,
@@ -2931,7 +2936,10 @@ async function runArbiter(task, targets) {
       })),
       verdict: verdict.answer,
       verdictMs: verdict.ms,
-    });
+    };
+    saveArbiterResult(arbiterResultData);
+    entry.result = arbiterResultData;
+    saveHistory();
     diag('arbiter-done', {
       arbiter: arbiter.id,
       times: answers.map((a) => `${a.svc.id}:${Math.round(a.ms / 1000)}s`),
@@ -3096,3 +3104,72 @@ function showRelayResults() {
 }
 document.getElementById('relay-show')
   .addEventListener('click', showRelayResults);
+
+// --- Výsledky položky historie ---------------------------------------------
+// Tlačítko Výsledky u každé položky historie otevře stejnou stránku jako
+// u arbitra/štafety. Nové běhy mají v položce uložený celý výsledek,
+// starší se složí z úryvků v navazujících zprávách.
+function showHistoryResults(entry) {
+  const backdrop = document.getElementById('arbiter-backdrop');
+  const body = document.getElementById('arbiter-results-body');
+  const title = document.getElementById('arbiter-results-title');
+  const promptHtml =
+    `<h3>${escapeHtml(t('arbiterPrompt'))}</h3>` +
+    `<div class="arbiter-prompt">${escapeHtml(entry.prompt)}</div>`;
+  if (entry.mode === 'arbiter' && entry.result) {
+    const r = entry.result;
+    title.textContent = t('arbiterResults');
+    const rows = (r.answers || []).map((a) =>
+      `<tr><td><strong>${escapeHtml(a.name)}</strong></td>` +
+      `<td>${escapeHtml(formatMs(a.ms))}</td>` +
+      `<td class="answer">${escapeHtml(a.answer)}</td></tr>`).join('');
+    body.innerHTML = promptHtml +
+      `<h3>${escapeHtml(t('arbiterAnswers'))}</h3>` +
+      `<table class="arbiter-table"><thead><tr>` +
+      `<th>${escapeHtml(t('arbiterColAi'))}</th>` +
+      `<th>${escapeHtml(t('arbiterColTime'))}</th>` +
+      `<th>${escapeHtml(t('arbiterColAnswer'))}</th></tr></thead>` +
+      `<tbody>${rows}</tbody></table>` +
+      `<h3>${escapeHtml(t('arbiterSummary'))} (${escapeHtml(r.arbiterName || '')})</h3>` +
+      `<div class="arbiter-summary">${renderMarkdownLite(r.verdict || '')}</div>`;
+  } else if (entry.mode === 'relay' && entry.result) {
+    title.textContent = t('relayResults');
+    const rows = (entry.result.turns || []).map((turn, i) =>
+      `<tr><td>${i + 1}</td>` +
+      `<td><strong>${escapeHtml(turn.name)}</strong></td>` +
+      `<td>${escapeHtml(turn.step)}</td>` +
+      `<td>${escapeHtml(formatMs(turn.ms))}</td>` +
+      `<td class="answer">${escapeHtml(turn.answer)}</td></tr>`).join('');
+    body.innerHTML = promptHtml +
+      `<h3>${escapeHtml(t('relayConversation'))}</h3>` +
+      `<table class="arbiter-table"><thead><tr>` +
+      `<th>${escapeHtml(t('relayColTurn'))}</th>` +
+      `<th>${escapeHtml(t('arbiterColAi'))}</th>` +
+      `<th>${escapeHtml(t('relayColStep'))}</th>` +
+      `<th>${escapeHtml(t('arbiterColTime'))}</th>` +
+      `<th>${escapeHtml(t('arbiterColAnswer'))}</th></tr></thead>` +
+      `<tbody>${rows}</tbody></table>`;
+  } else {
+    // Broadcast / pokračování / starší položky bez uloženého výsledku:
+    // prompt, tabulka cílových AI a navazující zprávy.
+    title.textContent = t('historyResults');
+    const rows = (entry.targets || []).map((target) =>
+      `<tr><td><strong>${escapeHtml(serviceName(target.id))}</strong></td>` +
+      `<td>${target.ok ? '✓' : '✗'}</td>` +
+      `<td class="answer">${escapeHtml(target.url || '')}</td></tr>`).join('');
+    const followRows = (entry.followUps || []).map((f, i) =>
+      `<tr><td>${i + 1}</td>` +
+      `<td>${escapeHtml(new Date(f.at).toLocaleString(currentLocale))}</td>` +
+      `<td class="answer">${escapeHtml(f.prompt)}</td></tr>`).join('');
+    body.innerHTML = promptHtml +
+      `<h3>${escapeHtml(t('sendTo'))}</h3>` +
+      `<table class="arbiter-table"><thead><tr>` +
+      `<th>${escapeHtml(t('arbiterColAi'))}</th><th>✓/✗</th><th>URL</th>` +
+      `</tr></thead><tbody>${rows}</tbody></table>` +
+      (followRows
+        ? `<h3>${escapeHtml(t('followUps', { count: entry.followUps.length }))}</h3>` +
+          `<table class="arbiter-table"><tbody>${followRows}</tbody></table>`
+        : '');
+  }
+  backdrop.hidden = false;
+}
