@@ -1,0 +1,65 @@
+# PolyMind pro iOS: nepodepsaná IPA jako artifact běhu.
+# Nepodepsanou IPA nejde nainstalovat přímo; instaluje se přes
+# AltStore/SideStore (podepíše ji tvým Apple ID na 7 dní), nebo
+# po přidání Apple Developer certifikátu jako secretu.
+# Tenhle soubor patří do .github/workflows/ios.yml
+# (kopie v mobile/ci/ je zdroj, ze kterého se tam vkládá).
+name: iOS
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+      - name: Nainstalovat závislosti mobilní aplikace
+        working-directory: mobile
+        run: npm ci
+      - name: Test mobilního adapteru
+        working-directory: mobile
+        run: npm test
+      - name: Připravit iOS projekt
+        working-directory: mobile
+        run: npm run prepare:ios
+      - name: Sestavit aplikaci (bez podpisu)
+        working-directory: mobile/ios/App
+        run: |
+          xcodebuild \
+            -project App.xcodeproj \
+            -scheme App \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+      - name: Zabalit IPA
+        run: |
+          version=$(node -p "require('./package.json').version")
+          app=$(find "$RUNNER_TEMP/DerivedData/Build/Products" \
+            -name "App.app" -maxdepth 2 | head -1)
+          echo "Aplikace: $app"
+          mkdir -p "$RUNNER_TEMP/Payload"
+          cp -R "$app" "$RUNNER_TEMP/Payload/"
+          (cd "$RUNNER_TEMP" && zip -qr \
+            "$GITHUB_WORKSPACE/PolyMind-$version-ios-unsigned.ipa" Payload)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PolyMind-ios
+          path: PolyMind-*-ios-unsigned.ipa
+          if-no-files-found: error
