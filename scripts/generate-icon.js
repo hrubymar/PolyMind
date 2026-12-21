@@ -7,7 +7,13 @@ const fs = require('node:fs');
 const path = require('node:path');
 const zlib = require('node:zlib');
 
-const SIZE = 512;
+// Volitelně --size <px> --out <cesta> (mobilní ikony); výchozí desktop.
+const args = process.argv.slice(2);
+const argValue = (name) => {
+  const i = args.indexOf(name);
+  return i >= 0 ? args[i + 1] : null;
+};
+const SIZE = parseInt(argValue('--size') || '512', 10) || 512;
 const SS = 2; // supersampling
 const W = SIZE * SS;
 const hi = new Float32Array(W * W * 4); // RGBA 0..255, alfa 0..1
@@ -213,7 +219,9 @@ const png = Buffer.concat([
   chunk('IEND', Buffer.alloc(0)),
 ]);
 
-const out = path.join(__dirname, '..', 'build', 'icon.png');
+const out = argValue('--out')
+  ? path.resolve(argValue('--out'))
+  : path.join(__dirname, '..', 'build', 'icon.png');
 fs.mkdirSync(path.dirname(out), { recursive: true });
 fs.writeFileSync(out, png);
 console.log(`Ikona zapsána: ${out} (${png.length} B)`);

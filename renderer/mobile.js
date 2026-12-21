@@ -1,0 +1,379 @@
+// Mobilní vrstva PolyMindu (Android/iOS přes Capacitor).
+//
+// Na desktopu (Electron) tenhle soubor nic nedělá. V mobilní aplikaci
+// vystaví window.PolyMindMobile, přes které renderer vytváří panely:
+// každý panel je nativní WebView (Android WebView / iOS WKWebView)
+// ovládané pluginem PolyMindWebViews, ale pro renderer se tváří jako
+// Electron <webview> (executeJavaScript, loadURL, getURL, události
+// did-navigate / did-finish-load / did-fail-load, sendInputEvent).
+// Díky tomu composer, štafeta, arbitr i Pokračuj běží beze změny.
+//
+// Nativní WebView leží nad HTML UI, proto se jeho poloha průběžně
+// synchronizuje s obdélníkem zástupného prvku v panelu a při otevřeném
+// overlayi (composer, nastavení, výsledky arbitra, menu Pokračuj) se
+// všechny nativní panely schovají. Panely na pozadí zůstávají živé ve
+// stejné velikosti pod aktivním panelem, takže generování i čtení
+// odpovědí funguje i pro AI, která zrovna není vidět. Panely se
+// vytvářejí líně až při prvním zobrazení nebo odeslání.
+(() => {
+  const cap = window.Capacitor;
+  if (!cap || typeof cap.isNativePlatform !== 'function' ||
+      !cap.isNativePlatform()) return;
+
+  const plugin = cap.registerPlugin('PolyMindWebViews');
+  const platform = typeof cap.getPlatform === 'function'
+    ? cap.getPlatform() : 'android';
+  document.body.classList.add('mobile');
+
+  // Desktopový web je výchozí: stránky pak vypadají jako na počítači
+  // a automatizace (hledání vstupu, nový chat) používá stejné prvky
+  // jako desktopová verze. V nastavení jde přepnout na mobilní web.
+  const DESKTOP_UA = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 ' +
+    '(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+  const MOBILE_UA = platform === 'ios'
+    ? 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) ' +
+      'AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 ' +
+      'Mobile/15E148 Safari/604.1'
+    : 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 ' +
+      '(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
+  const desktopSite = () =>
+    localStorage.getItem('mobileDesktopSite') !== '0';
+  const userAgent = () => (desktopSite() ? DESKTOP_UA : MOBILE_UA);
+
+  const adapters = new Map(); // id -> adapter
+  let activeId = null;
+
+  function dispatch(adapter, type, url) {
+    const event = new Event(type);
+    event.url = url || adapter.currentUrl;
+    adapter.el.dispatchEvent(event);
+  }
+
+  plugin.addListener('navigation', (data) => {
+    const adapter = adapters.get(data.id);
+    if (!adapter) return;
+    if (data.url) adapter.currentUrl = data.url;
+    if (typeof data.canGoBack === 'boolean') {
+      adapter.canGoBackState = data.canGoBack;
+    }
+    if (typeof data.canGoForward === 'boolean') {
+      adapter.canGoForwardState = data.canGoForward;
+    }
+    if (data.type === 'finish') dispatch(adapter, 'did-finish-load');
+    else if (data.type === 'fail') dispatch(adapter, 'did-fail-load');
+    else if (data.type === 'gone') {
+      // Renderer procesu stránky spadl; panel se příště vytvoří znovu.
+      adapter.created = false;
+      adapter.createPromise = null;
+      adapter.lastBoundsKey = '';
+      dispatch(adapter, 'did-fail-load');
+    } else if (data.type === 'in-page') {
+      dispatch(adapter, 'did-navigate-in-page');
+    } else {
+      dispatch(adapter, 'did-navigate');
+    }
+  }).catch(() => {});
+
+  function createView(svc, initialUrl) {
+    const el = document.createElement('div');
+    el.className = 'mobile-webview';
+    el.id = `view-${svc.id}`;
+    el.tabIndex = -1;
+    el.textContent = svc.name;
+
+    const adapter = {
+      svc,
+      el,
+      currentUrl: initialUrl,
+      created: false,
+      createPromise: null,
+      canGoBackState: false,
+      canGoForwardState: false,
+      lastBoundsKey: '',
+    };
+    adapters.set(svc.id, adapter);
+
+    const ensureCreated = () => {
+      if (adapter.created) return Promise.resolve();
+      if (!adapter.createPromise) {
+        adapter.createPromise = plugin.create({
+          id: svc.id,
+          url: adapter.currentUrl,
+          userAgent: userAgent(),
+        }).then(() => {
+          adapter.created = true;
+          adapter.lastBoundsKey = '';
+          syncBounds();
+        }).catch((err) => {
+          adapter.createPromise = null;
+          el.textContent = `${svc.name}: ${err.message || err}`;
+          throw err;
+        });
+      }
+      return adapter.createPromise;
+    };
+    adapter.ensureCreated = ensureCreated;
+
+    el.isCreated = () => adapter.created;
+    el.getURL = () => adapter.currentUrl;
+    el.loadURL = (url) => {
+      adapter.currentUrl = url;
+      ensureCreated()
+        .then(() => plugin.loadUrl({ id: svc.id, url }))
+        .catch(() => dispatch(adapter, 'did-fail-load', url));
+    };
+    el.reload = () => {
+      if (!adapter.created) { ensureCreated().catch(() => {}); return; }
+      plugin.reload({ id: svc.id }).catch(() => {});
+    };
+    el.canGoBack = () => adapter.canGoBackState;
+    el.canGoForward = () => adapter.canGoForwardState;
+    el.goBack = () => plugin.goBack({ id: svc.id }).catch(() => {});
+    el.goForward = () => plugin.goForward({ id: svc.id }).catch(() => {});
+    el.executeJavaScript = async (script) => {
+      await ensureCreated();
+      const result = await plugin.eval({ id: svc.id, script });
+      // Nativní strana vrací výsledek jako JSON řetězec; skripty
+      // rendereru samy vracejí JSON řetězec, takže po jednom parse
+      // dostane renderer přesně to, co by vrátil Electron.
+      try { return JSON.parse(result.value); } catch { return result.value; }
+    };
+    const nativeFocus = el.focus.bind(el);
+    el.focus = (options) => {
+      nativeFocus(options);
+      if (adapter.created) {
+        plugin.focus({ id: svc.id }).catch(() => {});
+      }
+    };
+    // Důvěryhodné vstupy Electronu na mobilu nejsou; Enter a klik se
+    // emulují událostmi uvnitř stránky. Odesílací logika rendereru
+    // výsledek vždy ověří a má další pokusy (klik na tlačítko podle
+    // popisku), takže emulace stačí.
+    el.sendInputEvent = (input) => {
+      if (!adapter.created) return;
+      let script = null;
+      if (input.type === 'keyDown' && input.keyCode === 'Enter') {
+        const ctrl = (input.modifiers || []).includes('control');
+        script = `(() => {
+          const target = document.activeElement;
+          if (!target) return false;
+          for (const type of ['keydown', 'keypress', 'keyup']) {
+            target.dispatchEvent(new KeyboardEvent(type, {
+              key: 'Enter', code: 'Enter', keyCode: 13, which: 13,
+              ctrlKey: ${ctrl}, bubbles: true, cancelable: true,
+            }));
+          }
+          return true;
+        })()`;
+      } else if (input.type === 'mouseDown') {
+        script = `(() => {
+          const target = document.elementFromPoint(${input.x}, ${input.y});
+          if (!target) return false;
+          const opts = { bubbles: true, cancelable: true,
+            clientX: ${input.x}, clientY: ${input.y}, button: 0 };
+          target.dispatchEvent(new MouseEvent('mousedown', opts));
+          target.dispatchEvent(new MouseEvent('mouseup', opts));
+          target.dispatchEvent(new MouseEvent('click', opts));
+          return true;
+        })()`;
+      }
+      if (script) {
+        plugin.eval({ id: svc.id, script }).catch(() => {});
+      }
+    };
+    return el;
+  }
+
+  // --- Synchronizace polohy nativních panelů ---------------------------
+  function overlayOpen() {
+    const settings = document.getElementById('settings-backdrop');
+    const arbiter = document.getElementById('arbiter-backdrop');
+    const column = document.getElementById('polymind-column');
+    if (settings && !settings.hidden) return true;
+    if (arbiter && !arbiter.hidden) return true;
+    if (column && !column.hidden) return true;
+    if (document.querySelector('.continue-wrap:focus-within')) return true;
+    return false;
+  }
+
+  function setBounds(adapter, rect, visible, front) {
+    const key = [Math.round(rect.x), Math.round(rect.y),
+      Math.round(rect.width), Math.round(rect.height),
+      visible ? 1 : 0, front ? 1 : 0].join(':');
+    if (key === adapter.lastBoundsKey) return;
+    adapter.lastBoundsKey = key;
+    plugin.setBounds({
+      id: adapter.svc.id,
+      x: rect.x, y: rect.y, width: rect.width, height: rect.height,
+      visible, front,
+    }).catch(() => { adapter.lastBoundsKey = ''; });
+  }
+
+  function syncBounds() {
+    let activeRect = null;
+    let activeAdapter = null;
+    for (const adapter of adapters.values()) {
+      const rect = adapter.el.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0 &&
+          adapter.el.offsetParent !== null) {
+        activeRect = rect;
+        activeAdapter = adapter;
+        break;
+      }
+    }
+    const overlay = overlayOpen();
+    if (activeAdapter && !overlay) activeId = activeAdapter.svc.id;
+    for (const adapter of adapters.values()) {
+      if (overlay || !activeRect) {
+        if (adapter.created) {
+          setBounds(adapter, activeRect || { x: 0, y: 0, width: 0, height: 0 },
+            false, false);
+        }
+        continue;
+      }
+      if (adapter === activeAdapter) {
+        if (!adapter.created) {
+          adapter.ensureCreated().catch(() => {});
+        } else {
+          setBounds(adapter, activeRect, true, true);
+        }
+      } else if (adapter.created) {
+        // Pozadí: stejná velikost pod aktivním panelem, ať stránka
+        // dál generuje a jde z ní číst odpověď.
+        setBounds(adapter, activeRect, true, false);
+      }
+    }
+  }
+  setInterval(syncBounds, 250);
+  window.addEventListener('resize', syncBounds);
+  window.addEventListener('orientationchange', syncBounds);
+  if (window.visualViewport) {
+    window.visualViewport.addEventListener('resize', syncBounds);
+  }
+
+  // --- Tlačítko Zpět (Android) -----------------------------------------
+  plugin.addListener('backButton', () => {
+    const settings = document.getElementById('settings-backdrop');
+    const arbiter = document.getElementById('arbiter-backdrop');
+    const column = document.getElementById('polymind-column');
+    if (settings && !settings.hidden) {
+      document.getElementById('settings-close')?.click();
+    } else if (arbiter && !arbiter.hidden) {
+      document.getElementById('arbiter-results-close')?.click();
+    } else if (column && !column.hidden) {
+      document.getElementById('polymind-close')?.click();
+    } else if (document.querySelector('.continue-wrap:focus-within')) {
+      document.activeElement?.blur();
+    } else {
+      const adapter = adapters.get(activeId);
+      if (adapter && adapter.canGoBackState) {
+        plugin.goBack({ id: adapter.svc.id }).catch(() => {});
+      } else {
+        plugin.exitApp().catch(() => {});
+      }
+    }
+    setTimeout(syncBounds, 50);
+  }).catch(() => {});
+
+  // --- Náhrada Electron bridge (window.desktop) -------------------------
+  const compareVersions = (a, b) => {
+    const pa = String(a).split('.').map((n) => parseInt(n, 10) || 0);
+    const pb = String(b).split('.').map((n) => parseInt(n, 10) || 0);
+    for (let i = 0; i < 3; i++) {
+      if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) - (pb[i] || 0);
+    }
+    return 0;
+  };
+  window.desktop = {
+    getVersion: () => plugin.getVersion()
+      .then((r) => r.version).catch(() => ''),
+    notify: (title, body) => {
+      plugin.notify({ title, body }).catch(() => {});
+    },
+    openExternal: (url) => {
+      plugin.openExternal({ url }).catch(() => {});
+    },
+    log: (event, data, level) => {
+      plugin.log({ event, data: JSON.stringify(data || {}),
+        level: level || 'info' }).catch(() => {});
+    },
+    getLogPath: () => plugin.getLogPath()
+      .then((r) => r.path).catch(() => ''),
+    openLog: () => { plugin.shareLog().catch(() => {}); },
+    showLogFolder: () => { plugin.shareLog().catch(() => {}); },
+    onToggleService: () => {},
+    onTogglePolymind: () => {},
+    onUpdateStatus: () => {},
+    usageTooltipShow: () => {},
+    usageTooltipHide: () => {},
+    restartForUpdate: () => {},
+    openReleases: (url) => {
+      plugin.openExternal({
+        url: url || 'https://github.com/hrubymar/PolyMind/releases',
+      }).catch(() => {});
+    },
+    installUpdate: async () => {
+      plugin.openExternal({
+        url: 'https://github.com/hrubymar/PolyMind/releases',
+      }).catch(() => {});
+      return { phase: 'available-manual' };
+    },
+    checkForUpdates: async () => {
+      try {
+        const [version, response] = await Promise.all([
+          plugin.getVersion().then((r) => r.version),
+          fetch('https://api.github.com/repos/hrubymar/PolyMind/releases/latest'),
+        ]);
+        if (!response.ok) return { phase: 'check-failed' };
+        const release = await response.json();
+        const latest = String(release.tag_name || '').replace(/^v/, '');
+        if (latest && compareVersions(latest, version) > 0) {
+          return {
+            phase: 'available-manual',
+            latest,
+            releaseUrl: release.html_url,
+            params: { version: latest },
+          };
+        }
+        return { phase: 'up-to-date', params: { version } };
+      } catch {
+        return { phase: 'check-failed' };
+      }
+    },
+  };
+
+  // --- Přepínač desktopového webu v nastavení ---------------------------
+  const generalPanel = document.querySelector(
+    '[data-section-panel="general"]');
+  if (generalPanel) {
+    const cs = (localStorage.getItem('settings') || '')
+      .includes('"language":"cs"') ||
+      (navigator.language || '').startsWith('cs');
+    const group = document.createElement('div');
+    group.className = 'settings-group';
+    group.innerHTML = `
+      <h3>${cs ? 'Webové stránky AI' : 'AI websites'}</h3>
+      <label class="radio">
+        <input type="checkbox" id="mobile-desktop-site">
+        <span>${cs
+          ? 'Desktopová verze stránek (jako na počítači)'
+          : 'Desktop version of websites (like on a computer)'}</span>
+      </label>
+      <p class="settings-hint">${cs
+        ? 'Desktopová verze drží stejné ovládání jako na počítači, ' +
+          'mobilní verze je čitelnější, ale některé akce (nový chat) ' +
+          'můžou být schované v menu stránky.'
+        : 'The desktop version keeps the same controls as on a ' +
+          'computer; the mobile version is more readable, but some ' +
+          'actions (new chat) may hide in the site menu.'}</p>`;
+    generalPanel.appendChild(group);
+    const box = group.querySelector('#mobile-desktop-site');
+    box.checked = desktopSite();
+    box.addEventListener('change', () => {
+      localStorage.setItem('mobileDesktopSite', box.checked ? '1' : '0');
+      plugin.setUserAgent({ userAgent: userAgent() }).catch(() => {});
+    });
+  }
+
+  window.PolyMindMobile = { createView, syncBounds, platform };
+})();

@@ -1,0 +1,23 @@
+{
+  "name": "polymind-mobile",
+  "private": true,
+  "version": "1.4.0",
+  "description": "PolyMind pro Android a iOS (Capacitor). Sdílí renderer s desktopovou verzí.",
+  "scripts": {
+    "sync-www": "node scripts/sync-www.mjs",
+    "prepare:android": "node scripts/prepare-native.mjs android",
+    "prepare:ios": "node scripts/prepare-native.mjs ios",
+    "test": "node --test scripts/mobile-adapter.test.mjs"
+  },
+  "dependencies": {
+    "@capacitor/android": "9.2.0",
+    "@capacitor/core": "9.2.0",
+    "@capacitor/ios": "9.2.0"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "9.2.0"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

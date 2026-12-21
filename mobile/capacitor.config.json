@@ -1,0 +1,24 @@
+{
+  "appId": "cz.martin.polymind",
+  "appName": "PolyMind",
+  "webDir": "www",
+  "backgroundColor": "#0b0e17",
+  "android": {
+    "backgroundColor": "#0b0e17",
+    "allowMixedContent": false,
+    "captureInput": true,
+    "webContentsDebuggingEnabled": false
+  },
+  "ios": {
+    "backgroundColor": "#0b0e17",
+    "contentInset": "never",
+    "scrollEnabled": true,
+    "allowsLinkPreview": false,
+    "webContentsDebuggingEnabled": false
+  },
+  "plugins": {
+    "SystemBars": {
+      "style": "DARK"
+    }
+  }
+}

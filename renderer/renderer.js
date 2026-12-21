@@ -1,3 +1,7 @@
+// Mobilní aplikace (Android/iOS) nastavuje window.PolyMindMobile
+// v mobile.js; na desktopu je to undefined a chování se nemění.
+const IS_MOBILE = !!window.PolyMindMobile;
+
 const SERVICES = [
   { id: 'grok', name: 'Grok', ai: true, color: '#e7e9ea', home: 'https://grok.com', newChat: 'https://grok.com/' },
   { id: 'muse', name: 'Muse', ai: true, color: '#8b7cff', home: 'https://muse.ai', newChat: 'https://muse.ai/' },
@@ -51,7 +55,8 @@ const sendTo = loadState('sendTo', DEFAULT_SEND);
 // při prvním spuštění je sloupec otevřený.
 let polymindOpen = localStorage.getItem('polymindOpen') !== null
   ? localStorage.getItem('polymindOpen') === '1'
-  : localStorage.getItem('composerOpen') !== '0';
+  // Na mobilu je sloupec celoobrazovkový overlay; poprvé ukázat panel.
+  : !IS_MOBILE && localStorage.getItem('composerOpen') !== '0';
 let polymindWidth = Math.min(640, Math.max(300,
   parseInt(localStorage.getItem('polymindWidth') || '380', 10) || 380));
 // 'new' = nová konverzace, 'continue' = follow-up do aktuálních vláken.
@@ -115,6 +120,8 @@ for (const id of ALL_IDS) {
 }
 
 if (!['toggle', 'tabs'].includes(settings.pillBehavior)) settings.pillBehavior = 'toggle';
+// Na telefonu se vejde jeden panel; ostatní AI běží na pozadí.
+if (IS_MOBILE) settings.pillBehavior = 'tabs';
 setLocale(settings.language === 'auto' ? detectLocale() : settings.language);
 applyI18n();
 if (settings.pillBehavior === 'tabs') {
@@ -172,11 +179,18 @@ for (const svc of SERVICES) {
       <button data-act="home" title="${t('home')}">⌂</button>
       <button data-act="close" class="pane-close" title="${t('closePanel')}">✕</button>
     </div>`;
-  const view = document.createElement('webview');
-  view.id = `view-${svc.id}`;
-  view.setAttribute('src', isRememberedUrl(svc, lastUrls[svc.id]) ? lastUrls[svc.id] : svc.home);
-  view.setAttribute('partition', `persist:${svc.id}`);
-  view.setAttribute('allowpopups', '');
+  const initialUrl = isRememberedUrl(svc, lastUrls[svc.id])
+    ? lastUrls[svc.id] : svc.home;
+  let view;
+  if (IS_MOBILE) {
+    view = window.PolyMindMobile.createView(svc, initialUrl);
+  } else {
+    view = document.createElement('webview');
+    view.id = `view-${svc.id}`;
+    view.setAttribute('src', initialUrl);
+    view.setAttribute('partition', `persist:${svc.id}`);
+    view.setAttribute('allowpopups', '');
+  }
   pane.appendChild(view);
 
   // Dole v AI panelu tlačítko Pokračuj: po najetí nabídne ostatní AI
@@ -321,6 +335,16 @@ function makeDivider(axis, fractions, index, key, apply) {
   return divider;
 }
 
+// Na mobilu je vidět jeden panel; mobileActiveId říká který, i když
+// broadcast/štafeta/arbitr označí víc panelů jako viditelných (běží
+// na pozadí pod aktivním).
+let mobileActiveId = localStorage.getItem('mobileActiveId') || null;
+function showOnMobile(svc) {
+  if (!IS_MOBILE || !svc) return;
+  mobileActiveId = svc.id;
+  localStorage.setItem('mobileActiveId', svc.id);
+}
+
 function applyVisible() {
   // Pořadí: AI podle nastavení, GitHub a Azure DevOps za nimi.
   const orderOf = (svc) => settings.order.indexOf(svc.id);
@@ -335,7 +359,17 @@ function applyVisible() {
   panesEl.className = `layout-${settings.layout}`;
   for (const divider of panesEl.querySelectorAll('.divider')) divider.remove();
 
-  const shown = SERVICES.filter(isShown).sort((a, b) => orderOf(a) - orderOf(b));
+  let shown = SERVICES.filter(isShown).sort((a, b) => orderOf(a) - orderOf(b));
+  if (IS_MOBILE && shown.length > 1) {
+    const active = shown.find((svc) => svc.id === mobileActiveId) || shown[0];
+    mobileActiveId = active.id;
+    for (const svc of shown) {
+      if (svc.id !== active.id) panes[svc.id].classList.add('hidden');
+    }
+    shown = [active];
+  } else if (IS_MOBILE && shown.length === 1) {
+    mobileActiveId = shown[0].id;
+  }
   const count = Math.max(shown.length, 1);
   panesEl.style.gridTemplateColumns = '';
   panesEl.style.gridTemplateRows = '';
@@ -403,9 +437,11 @@ function applyVisible() {
     apply();
   }
   localStorage.setItem('visible', JSON.stringify(visible));
+  if (IS_MOBILE) window.PolyMindMobile.syncBounds();
 }
 
 function onShowToggle(svc, checked) {
+  showOnMobile(svc);
   if (settings.pillBehavior === 'tabs') {
     // Taby: vždy jen jeden panel; klik na aktivní ho nezavře.
     fullService = null;
@@ -853,6 +889,10 @@ function openHistorySet(entry) {
       opened++;
     }
   }
+  const firstOpened = entry.targets
+    .map((target) => SERVICES.find((svc) => svc.id === target.id))
+    .find((svc) => svc && isEnabled(svc));
+  showOnMobile(firstOpened);
   // Další prompt má pokračovat v právě otevřené sadě.
   setComposerMode('continue');
   localStorage.setItem('sendTo', JSON.stringify(sendTo));
@@ -1765,6 +1805,7 @@ async function runRelay(topic, targets) {
   relayToken = token;
   fullService = null;
   for (const svc of targets) visible[svc.id] = true;
+  showOnMobile(targets[0]);
   applyVisible();
   sendBtn.disabled = true;
   relayStopBtn.hidden = false;
@@ -1956,6 +1997,7 @@ function buildTranscriptScript() {
 }
 
 async function continueConversation(source, target, btn) {
+  if (IS_MOBILE) document.activeElement?.blur();
   const originalLabel = `${t('continueButton')} ▴`;
   btn.disabled = true;
   btn.textContent = '…';
@@ -1987,6 +2029,7 @@ async function continueConversation(source, target, btn) {
         `--- Conversation start ---\n${transcript}\n--- Conversation end ---`;
     fullService = null;
     visible[target.id] = true;
+    showOnMobile(target);
     applyVisible();
     const result = await sendToService(target, prompt, 'new');
     diag('send-result', {
@@ -2036,6 +2079,7 @@ async function sendPrompt() {
   // Cílové AI musí být vidět, ať je vidět, co se v nich děje.
   fullService = null;
   for (const svc of targets) visible[svc.id] = true;
+  showOnMobile(targets[0]);
   applyVisible();
 
   const mode = composerMode;
@@ -2408,6 +2452,7 @@ async function refreshUsage(svc) {
   if (!svc.ai || !isEnabled(svc) || usageRefreshing.has(svc.id)) return;
   const view = views[svc.id];
   if (!view || typeof view.executeJavaScript !== 'function') return;
+  if (view.isCreated && !view.isCreated()) return;
   usageRefreshing.add(svc.id);
   usageLastRefresh[svc.id] = Date.now();
   try {
@@ -2537,7 +2582,7 @@ applyVisible();
 // mohly web mást ohledně viditelnosti stránky.
 setInterval(async () => {
   const view = views.muse;
-  if (!view) return;
+  if (!view || (view.isCreated && !view.isCreated())) return;
   if (settings.autoRefreshMuse === false) return;
   if (Date.now() - lastMuseLoadAt < 5 * 60 * 1000) return;
   if (document.activeElement === view) return;
@@ -2654,6 +2699,7 @@ function buildStatusScript() {
 setInterval(async () => {
   for (const svc of SERVICES) {
     if (!svc.ai || !isEnabled(svc) || !views[svc.id]) continue;
+    if (views[svc.id].isCreated && !views[svc.id].isCreated()) continue;
     try {
       const raw = await views[svc.id].executeJavaScript(buildStatusScript());
       const data = typeof raw === 'string' ? JSON.parse(raw) : raw;
@@ -2730,6 +2776,7 @@ async function runArbiter(task, targets) {
   relayToken = token;
   fullService = null;
   for (const svc of [...contestants, arbiter]) visible[svc.id] = true;
+  showOnMobile(contestants[0]);
   applyVisible();
   sendBtn.disabled = true;
   relayStopBtn.hidden = false;

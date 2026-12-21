@@ -4,13 +4,13 @@
 
 ### *Many minds, one workspace.*
 
-**Nine AIs side by side in one desktop window** — Grok, Muse, Cursor,
+**Nine AIs side by side in one window — desktop and mobile** — Grok, Muse, Cursor,
 Claude, ChatGPT, Kimi K3, DeepSeek, Gemini and Copilot, plus GitHub and
 Azure DevOps panels when you need them.
 
 [![Latest release](https://img.shields.io/github/v/release/hrubymar/PolyMind?style=for-the-badge&color=7c3aed)](https://github.com/hrubymar/PolyMind/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/hrubymar/PolyMind/total?style=for-the-badge&color=2563eb)](https://github.com/hrubymar/PolyMind/releases)
-[![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-0ea5e9?style=for-the-badge)](#-download)
+[![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20Android%20%7C%20iOS-0ea5e9?style=for-the-badge)](#-download)
 [![Website](https://img.shields.io/badge/website-hrubymar.github.io%2FPolyMind-111827?style=for-the-badge)](https://hrubymar.github.io/PolyMind/)
 
 [**🌐 Website**](https://hrubymar.github.io/PolyMind/) ·
@@ -22,10 +22,11 @@ Azure DevOps panels when you need them.
 
 ---
 
-PolyMind is an Electron app for Windows and Linux. Every service runs in a
-full Chromium panel with its own persistent session, so you sign in once —
-just like in a browser — and stay signed in across restarts. No API keys,
-no extra subscriptions: it wraps the official websites you already use.
+PolyMind is an Electron app for Windows and Linux, with Android and iOS
+apps built from the same code (Capacitor). Every service runs in its own
+panel with a persistent session, so you sign in once — just like in a
+browser — and stay signed in across restarts. No API keys, no extra
+subscriptions: it wraps the official websites you already use.
 
 ## ⬇️ Download
 
@@ -36,6 +37,8 @@ Grab the latest installer from
 | --- | --- |
 | 🪟 Windows | `PolyMind-Setup-<version>.exe` (NSIS installer) |
 | 🐧 Linux | `PolyMind-<version>.AppImage` or `polymind_<version>_amd64.deb` |
+| 🤖 Android | `PolyMind-<version>-android.apk` (Actions artifact, sideload) |
+| 🍎 iOS | `PolyMind-<version>-ios-unsigned.ipa` (Actions artifact, AltStore/SideStore) |
 
 Older versions live on the
 [releases page](https://github.com/hrubymar/PolyMind/releases).
@@ -144,6 +147,38 @@ Linux packages on Linux — or just use the GitHub Actions workflow
 uploads them as run artifacts and publishes a GitHub Release
 `v<version>`, which is also where the in-app autoupdate downloads from.
 Bump `version` in `package.json` for the updater to notice a release.
+
+## 📱 Android and iOS
+
+The mobile apps share the desktop renderer (`renderer/`) — broadcast,
+follow-up, relay/debate, arbiter, Continue in another AI, history,
+status dots and notifications all work the same. On a phone one panel
+fills the screen and the other AIs keep running behind it; the PolyMind
+composer opens as a full-screen overlay from its pill. Panels load the
+desktop version of each site by default (same controls as on a
+computer); Settings → General can switch to the mobile sites.
+
+Mobile builds run in GitHub Actions (`mobile/ci/android.yml` and
+`mobile/ci/ios.yml`, copied to `.github/workflows/`): every push to
+`main` produces an Android APK and an unsigned iOS IPA as run
+artifacts. The native projects are generated at build time by
+`mobile/scripts/prepare-native.mjs` (Capacitor + the
+`PolyMindWebViews` plugin in `mobile/native/`), so no binary assets
+live in the repo. To build locally:
+
+```bash
+cd mobile
+npm install
+npm run prepare:android   # then: cd android && ./gradlew assembleDebug
+npm run prepare:ios       # then open ios/App/App.xcodeproj in Xcode
+```
+
+Android updates install over the previous version only when signed
+with the same key — set the `POLYMIND_ANDROID_KEYSTORE_BASE64`,
+`_PASSWORD`, `_KEY_ALIAS` and `_KEY_PASSWORD` secrets for a stable
+signature. The iOS IPA is unsigned: install it with AltStore/SideStore
+(re-signs with your Apple ID for 7 days) or add an Apple Developer
+certificate to sign it properly.
 
 ## 📝 Notes
 

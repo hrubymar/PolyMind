@@ -1,0 +1,450 @@
+import Capacitor
+import UIKit
+import UserNotifications
+import WebKit
+
+// Nativní WKWebView panely pro PolyMind. Každá AI má vlastní
+// WKWebView nad Capacitor UI; JS vrstva (renderer/mobile.js) mu
+// nastavuje polohu podle zástupného prvku v panelu a spouští v něm
+// stejné skripty jako desktopová verze v Electron webview.
+@objc(PolyMindWebViewsPlugin)
+public class PolyMindWebViewsPlugin: CAPPlugin, CAPBridgedPlugin {
+    public let identifier = "PolyMindWebViewsPlugin"
+    public let jsName = "PolyMindWebViews"
+    public let pluginMethods: [CAPPluginMethod] = [
+        CAPPluginMethod(name: "create", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "setBounds", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "loadUrl", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "reload", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "goBack", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "goForward", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "eval", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "focus", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "setUserAgent", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "notify", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "log", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "getLogPath", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "shareLog", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "openExternal", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "getVersion", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "exitApp", returnType: CAPPluginReturnPromise),
+    ]
+
+    private var views: [String: WKWebView] = [:]
+    private var urlObservations: [String: NSKeyValueObservation] = [:]
+    private var pendingEvals: [String: CAPPluginCall] = [:]
+    private let evalTimeout: TimeInterval = 45
+
+    private func emitNavigation(id: String, type: String, url: String?) {
+        let view = views[id]
+        notifyListeners("navigation", data: [
+            "id": id,
+            "type": type,
+            "url": url ?? view?.url?.absoluteString ?? "",
+            "canGoBack": view?.canGoBack ?? false,
+            "canGoForward": view?.canGoForward ?? false,
+        ])
+    }
+
+    private func id(of webView: WKWebView) -> String? {
+        views.first(where: { $0.value === webView })?.key
+    }
+
+    @objc func create(_ call: CAPPluginCall) {
+        guard let id = call.getString("id") else {
+            call.reject("missing id")
+            return
+        }
+        let url = call.getString("url")
+        let userAgent = call.getString("userAgent")
+        DispatchQueue.main.async {
+            if self.views[id] != nil {
+                call.resolve()
+                return
+            }
+            let config = WKWebViewConfiguration()
+            config.websiteDataStore = .default()
+            config.preferences.javaScriptCanOpenWindowsAutomatically = true
+            config.allowsInlineMediaPlayback = true
+            config.mediaTypesRequiringUserActionForPlayback = []
+            config.userContentController.add(self, name: "polyMindBridge")
+            let view = WKWebView(frame: .zero, configuration: config)
+            view.navigationDelegate = self
+            view.uiDelegate = self
+            view.allowsBackForwardNavigationGestures = true
+            view.isHidden = true
+            view.backgroundColor = UIColor(red: 0.04, green: 0.05, blue: 0.09, alpha: 1)
+            if let userAgent, !userAgent.isEmpty {
+                view.customUserAgent = userAgent
+            }
+            self.views[id] = view
+            self.urlObservations[id] = view.observe(\.url, options: [.new]) { [weak self] webView, _ in
+                guard let self, let panelId = self.id(of: webView) else { return }
+                self.emitNavigation(id: panelId, type: "in-page",
+                                    url: webView.url?.absoluteString)
+            }
+            if let host = self.bridge?.viewController?.view {
+                host.addSubview(view)
+            }
+            if let url, let parsed = URL(string: url) {
+                view.load(URLRequest(url: parsed))
+            }
+            call.resolve()
+        }
+    }
+
+    @objc func setBounds(_ call: CAPPluginCall) {
+        guard let id = call.getString("id") else {
+            call.reject("missing id")
+            return
+        }
+        let x = call.getDouble("x") ?? 0
+        let y = call.getDouble("y") ?? 0
+        let width = call.getDouble("width") ?? 0
+        let height = call.getDouble("height") ?? 0
+        let visible = call.getBool("visible") ?? false
+        let front = call.getBool("front") ?? false
+        DispatchQueue.main.async {
+            if let view = self.views[id] {
+                view.frame = CGRect(x: x, y: y, width: width, height: height)
+                view.isHidden = !visible
+                if visible && front {
+                    view.superview?.bringSubviewToFront(view)
+                }
+            }
+            call.resolve()
+        }
+    }
+
+    @objc func loadUrl(_ call: CAPPluginCall) {
+        guard let id = call.getString("id"), let url = call.getString("url"),
+              let parsed = URL(string: url) else {
+            call.reject("missing id or url")
+            return
+        }
+        DispatchQueue.main.async {
+            self.views[id]?.load(URLRequest(url: parsed))
+            call.resolve()
+        }
+    }
+
+    @objc func reload(_ call: CAPPluginCall) {
+        let id = call.getString("id") ?? ""
+        DispatchQueue.main.async {
+            self.views[id]?.reload()
+            call.resolve()
+        }
+    }
+
+    @objc func goBack(_ call: CAPPluginCall) {
+        let id = call.getString("id") ?? ""
+        DispatchQueue.main.async {
+            if let view = self.views[id], view.canGoBack {
+                view.goBack()
+            }
+            call.resolve()
+        }
+    }
+
+    @objc func goForward(_ call: CAPPluginCall) {
+        let id = call.getString("id") ?? ""
+        DispatchQueue.main.async {
+            if let view = self.views[id], view.canGoForward {
+                view.goForward()
+            }
+            call.resolve()
+        }
+    }
+
+    @objc func focus(_ call: CAPPluginCall) {
+        // Fokus vstupu uvnitř stránky řeší injekční skript; nativní
+        // becomeFirstResponder by jen otevřel klávesnici navíc.
+        call.resolve()
+    }
+
+    @objc func eval(_ call: CAPPluginCall) {
+        guard let id = call.getString("id"), let script = call.getString("script") else {
+            call.reject("missing id or script")
+            return
+        }
+        let callId = UUID().uuidString
+        pendingEvals[callId] = call
+        DispatchQueue.main.asyncAfter(deadline: .now() + evalTimeout) { [weak self] in
+            if let pending = self?.pendingEvals.removeValue(forKey: callId) {
+                pending.reject("eval timeout")
+            }
+        }
+        // Skripty rendereru jsou async; výsledek posílá stránka zpět
+        // přes message handler.
+        let wrapped = """
+        (function(){var callId='\(callId)';
+        function done(ok,value,error){try{window.webkit.messageHandlers
+        .polyMindBridge.postMessage({callId:callId,ok:ok,value:value,error:error});}catch(e){}}
+        try{Promise.resolve((\(script))).then(function(v){
+        done(true,JSON.stringify(v===undefined?null:v),null);
+        }).catch(function(e){done(false,null,String(e&&e.message||e));});}
+        catch(e){done(false,null,String(e&&e.message||e));}})()
+        """
+        DispatchQueue.main.async {
+            guard let view = self.views[id] else {
+                self.pendingEvals.removeValue(forKey: callId)
+                call.reject("panel not created: \(id)")
+                return
+            }
+            view.evaluateJavaScript(wrapped, completionHandler: nil)
+        }
+    }
+
+    @objc func setUserAgent(_ call: CAPPluginCall) {
+        let userAgent = call.getString("userAgent")
+        DispatchQueue.main.async {
+            for view in self.views.values {
+                if let userAgent, !userAgent.isEmpty {
+                    view.customUserAgent = userAgent
+                }
+                view.reload()
+            }
+            call.resolve()
+        }
+    }
+
+    @objc func notify(_ call: CAPPluginCall) {
+        let title = call.getString("title") ?? "PolyMind"
+        let body = call.getString("body") ?? ""
+        let center = UNUserNotificationCenter.current()
+        center.requestAuthorization(options: [.alert, .sound]) { granted, _ in
+            guard granted else { return }
+            let content = UNMutableNotificationContent()
+            content.title = title
+            content.body = body
+            content.sound = .default
+            let request = UNNotificationRequest(
+                identifier: UUID().uuidString, content: content, trigger: nil)
+            center.add(request)
+        }
+        call.resolve()
+    }
+
+    private func logFile() -> URL {
+        let docs = FileManager.default.urls(for: .documentDirectory,
+                                            in: .userDomainMask)[0]
+        return docs.appendingPathComponent("polymind.log")
+    }
+
+    @objc func log(_ call: CAPPluginCall) {
+        let event = call.getString("event") ?? ""
+        let data = call.getString("data") ?? "{}"
+        let level = call.getString("level") ?? "info"
+        DispatchQueue.global(qos: .utility).async {
+            let file = self.logFile()
+            if let attrs = try? FileManager.default.attributesOfItem(atPath: file.path),
+               let size = attrs[.size] as? Int, size > 1024 * 1024 {
+                try? "".write(to: file, atomically: true, encoding: .utf8)
+            }
+            let formatter = DateFormatter()
+            formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
+            let line = "\(formatter.string(from: Date())) [\(level)] \(event) \(data)\n"
+            if let handle = try? FileHandle(forWritingTo: file) {
+                handle.seekToEndOfFile()
+                handle.write(Data(line.utf8))
+                try? handle.close()
+            } else {
+                try? line.write(to: file, atomically: true, encoding: .utf8)
+            }
+        }
+        call.resolve()
+    }
+
+    @objc func getLogPath(_ call: CAPPluginCall) {
+        call.resolve(["path": logFile().path])
+    }
+
+    @objc func shareLog(_ call: CAPPluginCall) {
+        DispatchQueue.main.async {
+            let file = self.logFile()
+            if !FileManager.default.fileExists(atPath: file.path) {
+                try? "".write(to: file, atomically: true, encoding: .utf8)
+            }
+            guard let host = self.bridge?.viewController else {
+                call.reject("no view controller")
+                return
+            }
+            let sheet = UIActivityViewController(
+                activityItems: [file], applicationActivities: nil)
+            sheet.popoverPresentationController?.sourceView = host.view
+            sheet.popoverPresentationController?.sourceRect =
+                CGRect(x: host.view.bounds.midX, y: host.view.bounds.midY,
+                       width: 0, height: 0)
+            host.present(sheet, animated: true)
+            call.resolve()
+        }
+    }
+
+    @objc func openExternal(_ call: CAPPluginCall) {
+        guard let url = call.getString("url"), let parsed = URL(string: url) else {
+            call.reject("missing url")
+            return
+        }
+        DispatchQueue.main.async {
+            UIApplication.shared.open(parsed)
+            call.resolve()
+        }
+    }
+
+    @objc func getVersion(_ call: CAPPluginCall) {
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"]
+            as? String ?? ""
+        call.resolve(["version": version])
+    }
+
+    @objc func exitApp(_ call: CAPPluginCall) {
+        // iOS aplikaci programově neukončuje.
+        call.resolve()
+    }
+}
+
+extension PolyMindWebViewsPlugin: WKScriptMessageHandler {
+    public func userContentController(_ userContentController: WKUserContentController,
+                                      didReceive message: WKScriptMessage) {
+        guard let body = message.body as? [String: Any],
+              let callId = body["callId"] as? String,
+              let call = pendingEvals.removeValue(forKey: callId) else {
+            return
+        }
+        if body["ok"] as? Bool == true {
+            call.resolve(["value": body["value"] as? String ?? "null"])
+        } else {
+            call.reject(body["error"] as? String ?? "eval failed")
+        }
+    }
+}
+
+extension PolyMindWebViewsPlugin: WKNavigationDelegate {
+    public func webView(_ webView: WKWebView,
+                        decidePolicyFor navigationAction: WKNavigationAction,
+                        decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        guard let url = navigationAction.request.url else {
+            decisionHandler(.allow)
+            return
+        }
+        let scheme = url.scheme?.lowercased() ?? ""
+        if !["http", "https", "about", "data", "blob"].contains(scheme) {
+            UIApplication.shared.open(url)
+            decisionHandler(.cancel)
+            return
+        }
+        // Odkazy do nového okna otevřít v témže panelu.
+        if navigationAction.targetFrame == nil {
+            webView.load(navigationAction.request)
+            decisionHandler(.cancel)
+            return
+        }
+        decisionHandler(.allow)
+    }
+
+    public func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        if let id = id(of: webView) {
+            emitNavigation(id: id, type: "navigate",
+                           url: webView.url?.absoluteString)
+        }
+    }
+
+    public func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        if let id = id(of: webView) {
+            emitNavigation(id: id, type: "finish",
+                           url: webView.url?.absoluteString)
+        }
+    }
+
+    public func webView(_ webView: WKWebView, didFail navigation: WKNavigation!,
+                        withError error: Error) {
+        if let id = id(of: webView) {
+            emitNavigation(id: id, type: "fail",
+                           url: webView.url?.absoluteString)
+        }
+    }
+
+    public func webView(_ webView: WKWebView,
+                        didFailProvisionalNavigation navigation: WKNavigation!,
+                        withError error: Error) {
+        // Zrušená navigace (přesměrování, nové okno) není chyba panelu.
+        if (error as NSError).code == NSURLErrorCancelled { return }
+        if let id = id(of: webView) {
+            emitNavigation(id: id, type: "fail",
+                           url: webView.url?.absoluteString)
+        }
+    }
+
+    public func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        guard let id = id(of: webView) else { return }
+        webView.removeFromSuperview()
+        views.removeValue(forKey: id)
+        urlObservations.removeValue(forKey: id)
+        emitNavigation(id: id, type: "gone", url: nil)
+    }
+}
+
+extension PolyMindWebViewsPlugin: WKUIDelegate {
+    public func webView(_ webView: WKWebView,
+                        createWebViewWith configuration: WKWebViewConfiguration,
+                        for navigationAction: WKNavigationAction,
+                        windowFeatures: WKWindowFeatures) -> WKWebView? {
+        if navigationAction.targetFrame == nil {
+            webView.load(navigationAction.request)
+        }
+        return nil
+    }
+
+    public func webView(_ webView: WKWebView,
+                        runJavaScriptAlertPanelWithMessage message: String,
+                        initiatedByFrame frame: WKFrameInfo,
+                        completionHandler: @escaping () -> Void) {
+        let alert = UIAlertController(title: nil, message: message,
+                                      preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "OK", style: .default) { _ in
+            completionHandler()
+        })
+        bridge?.viewController?.present(alert, animated: true)
+    }
+
+    public func webView(_ webView: WKWebView,
+                        runJavaScriptConfirmPanelWithMessage message: String,
+                        initiatedByFrame frame: WKFrameInfo,
+                        completionHandler: @escaping (Bool) -> Void) {
+        let alert = UIAlertController(title: nil, message: message,
+                                      preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "OK", style: .default) { _ in
+            completionHandler(true)
+        })
+        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in
+            completionHandler(false)
+        })
+        bridge?.viewController?.present(alert, animated: true)
+    }
+
+    public func webView(_ webView: WKWebView,
+                        runJavaScriptTextInputPanelWithPrompt prompt: String,
+                        defaultText: String?,
+                        initiatedByFrame frame: WKFrameInfo,
+                        completionHandler: @escaping (String?) -> Void) {
+        let alert = UIAlertController(title: nil, message: prompt,
+                                      preferredStyle: .alert)
+        alert.addTextField { $0.text = defaultText }
+        alert.addAction(UIAlertAction(title: "OK", style: .default) { _ in
+            completionHandler(alert.textFields?.first?.text)
+        })
+        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in
+            completionHandler(nil)
+        })
+        bridge?.viewController?.present(alert, animated: true)
+    }
+
+    @available(iOS 15.0, *)
+    public func webView(_ webView: WKWebView,
+                        requestMediaCapturePermissionFor origin: WKSecurityOrigin,
+                        initiatedByFrame frame: WKFrameInfo,
+                        type: WKMediaCaptureType,
+                        decisionHandler: @escaping (WKPermissionDecision) -> Void) {
+        decisionHandler(.grant)
+    }
+}
