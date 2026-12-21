@@ -196,6 +196,19 @@ function createPane(svc) {
     view.setAttribute('allowpopups', '');
   }
   pane.appendChild(view);
+  // Lazy vytvořený webview nejde hned volat (loadURL/executeJavaScript
+  // hodí chybu před dom-ready) — volající si na připravenost počká.
+  view._readyPromise = new Promise((resolve) => {
+    if (IS_MOBILE || typeof view.addEventListener !== 'function') {
+      resolve();
+      return;
+    }
+    const timer = setTimeout(resolve, 15000);
+    view.addEventListener('dom-ready', () => {
+      clearTimeout(timer);
+      resolve();
+    }, { once: true });
+  });
 
   // Dole v AI panelu tlačítko Pokračuj: po najetí nabídne ostatní AI
   // a celá otevřená konverzace se pošle do vybrané.
@@ -254,6 +267,11 @@ function createPane(svc) {
 function ensurePane(svc) {
   if (!svc || !isEnabled(svc)) return null;
   return createPane(svc);
+}
+async function ensureViewReady(svc) {
+  const view = ensurePane(svc);
+  if (view && view._readyPromise) await view._readyPromise;
+  return view;
 }
 function removePane(svc) {
   if (panes[svc.id]) panes[svc.id].remove();
@@ -724,8 +742,16 @@ document.querySelectorAll('input[name="layout"]').forEach((radio) => {
 });
 
 document.querySelectorAll('input[name="pill-behavior"]').forEach((radio) => {
-  radio.checked = radio.value === settings.pillBehavior;
+  // Mobilní aplikace se vždy chová jako tabs (jeden panel přes obrazovku).
+  if (IS_MOBILE) {
+    settings.pillBehavior = 'tabs';
+    radio.checked = radio.value === 'tabs';
+    radio.disabled = true;
+  } else {
+    radio.checked = radio.value === settings.pillBehavior;
+  }
   radio.addEventListener('change', () => {
+    if (IS_MOBILE) return;
     settings.pillBehavior = radio.value;
     if (settings.pillBehavior === 'tabs') {
       // Nechat jen první zobrazený panel (nebo první povolenou AI).
@@ -915,7 +941,7 @@ function openHistorySet(entry) {
     visible[svc.id] = true;
     sendTo[svc.id] = true;
     if (target.url && isRememberedUrl(svc, target.url)) {
-      ensurePane(svc)?.loadURL(target.url);
+      ensureViewReady(svc).then((view) => view?.loadURL(target.url));
       opened++;
     }
   }
@@ -1453,7 +1479,7 @@ function buildSendScript() {
 }
 
 async function sendToService(svc, text, mode = 'new') {
-  const view = ensurePane(svc);
+  const view = await ensureViewReady(svc);
   if (!view) return { ok: false, detail: t('pickAi'), url: '' };
   const currentUrl = () => {
     try {
@@ -1717,7 +1743,7 @@ function buildExtractScript() {
 }
 
 async function extractBlocks(svc) {
-  const view = ensurePane(svc);
+  const view = await ensureViewReady(svc);
   if (!view) return { blocks: [] };
   const raw = await view.executeJavaScript(buildExtractScript());
   return typeof raw === 'string' ? JSON.parse(raw) : raw;
@@ -2046,7 +2072,7 @@ async function continueConversation(source, target, btn) {
   btn.textContent = '…';
   statusEl.textContent = t('continueSending', { from: source.name, to: target.name });
   try {
-    const raw = await ensurePane(source).executeJavaScript(buildTranscriptScript());
+    const raw = await (await ensureViewReady(source)).executeJavaScript(buildTranscriptScript());
     const data = typeof raw === 'string' ? JSON.parse(raw) : raw;
     let transcript = ((data && data.text) || '').trim();
     diag('continue-extract', {
@@ -2528,6 +2554,7 @@ const updateText = document.getElementById('update-text');
 const updateAction = document.getElementById('update-action');
 const updateDismiss = document.getElementById('update-dismiss');
 const updateCheckBtn = document.getElementById('update-check');
+const updateInstallBtn = document.getElementById('update-install');
 const updateStatusEl = document.getElementById('update-status');
 let updateState = null;
 let updateDismissedFor = null;
@@ -2576,6 +2603,11 @@ function renderUpdate(status) {
     t('downloadInstall');
   updateCheckBtn.disabled = status.phase === 'checking' ||
     status.phase === 'downloading' || status.phase === 'installing';
+  // Stažení a instalace jde i z Nastavení → Aktualizace, ne jen z lišty.
+  updateInstallBtn.hidden = !actionable;
+  updateInstallBtn.disabled = status.phase === 'downloading' ||
+    status.phase === 'installing';
+  updateInstallBtn.textContent = updateAction.textContent;
 }
 
 window.desktop?.onUpdateStatus(renderUpdate);
@@ -2586,7 +2618,7 @@ updateCheckBtn.addEventListener('click', async () => {
   if (status) renderUpdate(status);
 });
 
-updateAction.addEventListener('click', async () => {
+async function runUpdateAction() {
   if (!updateState) return;
   if (updateState.phase === 'ready-restart') {
     window.desktop?.restartForUpdate();
@@ -2595,10 +2627,13 @@ updateAction.addEventListener('click', async () => {
     window.desktop?.openReleases(updateState.releaseUrl);
   } else {
     updateAction.disabled = true;
+    updateInstallBtn.disabled = true;
     const status = await window.desktop?.installUpdate();
     if (status) renderUpdate(status);
   }
-});
+}
+updateAction.addEventListener('click', runUpdateAction);
+updateInstallBtn.addEventListener('click', runUpdateAction);
 
 updateDismiss.addEventListener('click', () => {
   updateDismissedFor = updateState?.latest || null;
