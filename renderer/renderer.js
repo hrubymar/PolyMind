@@ -57,7 +57,8 @@ let polymindWidth = Math.min(640, Math.max(300,
 // 'new' = nová konverzace, 'continue' = follow-up do aktuálních vláken.
 let composerMode = ['continue', 'relay', 'arbiter'].includes(localStorage.getItem('composerMode'))
   ? localStorage.getItem('composerMode') : 'new';
-let arbiterId = localStorage.getItem('arbiterId') || 'Muse';
+let arbiterId = localStorage.getItem('arbiterId') || 'muse';
+if (!SERVICES.some((svc) => svc.id === arbiterId && svc.ai)) arbiterId = 'muse';
 let relayStyle = localStorage.getItem('relayStyle') === 'debate' ? 'debate' : 'chain';
 let relayRounds = Math.min(10, Math.max(1,
   parseInt(localStorage.getItem('relayRounds') || '2', 10) || 2));
@@ -2712,6 +2713,11 @@ async function runArbiter(task, targets) {
   const arbiter = SERVICES.find((svc) => svc.id === arbiterId && svc.ai);
   const contestants = targets.filter((svc) => svc.id !== arbiterId);
   if (!arbiter || contestants.length < 2) {
+    diag('arbiter-blocked', {
+      arbiter: arbiterId,
+      targets: targets.map((svc) => svc.id),
+      contestants: contestants.map((svc) => svc.id),
+    }, 'warn');
     statusEl.textContent = t('arbiterNeedTwo');
     return;
   }
