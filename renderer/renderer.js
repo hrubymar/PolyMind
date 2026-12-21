@@ -516,6 +516,7 @@ function renderToggles() {
     sendBoxes[svc.id] = makeToggle(sendToggles, svc, sendTo, (checked) => {
       sendTo[svc.id] = checked;
       localStorage.setItem('sendTo', JSON.stringify(sendTo));
+      if (typeof renderArbiterOptions === 'function') renderArbiterOptions();
     });
   }
 }
@@ -807,8 +808,12 @@ function renderArbiterOptions() {
     option.textContent = svc.name;
     arbiterSelectEl.appendChild(option);
   }
+  // Výchozí arbitr je poslední zvolený; když není k dispozici
+  // (vypnutý v nastavení), vezme se první vybraná AI pro odeslání.
   if (!ordered.some((svc) => svc.id === arbiterId) && ordered.length) {
-    arbiterId = ordered[0].id;
+    const firstSelected = ordered.find((svc) => sendTo[svc.id]);
+    arbiterId = (firstSelected || ordered[0]).id;
+    localStorage.setItem('arbiterId', arbiterId);
   }
   arbiterSelectEl.value = arbiterId;
 }
