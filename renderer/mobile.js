@@ -126,6 +126,7 @@
           adapter.created = true;
           adapter.lastBoundsKey = '';
           syncBounds();
+          scheduleProbe(adapter);
         }).catch((err) => {
           adapter.createPromise = null;
           el.textContent = `${svc.name}: ${err.message || err}`;
@@ -204,6 +205,39 @@
       }
     };
     return el;
+  }
+
+  // Watchdog prázdného panelu: po vytvoření se zeptá stránky, co
+  // v ní skutečně je (URL, titulek, délka textu, viewport), zapíše
+  // to do diagnostického logu a prázdnou/about:blank stránku jednou
+  // znovu načte. Bez toho je bílá plocha na telefonu nediagnostikovatelná.
+  function scheduleProbe(adapter, delay = 6000) {
+    const timer = setTimeout(async () => {
+      try {
+        const result = await plugin.eval({
+          id: adapter.svc.id,
+          script: `JSON.stringify({href: location.href, title: document.title,
+            ready: document.readyState,
+            text: (document.body?.innerText || '').trim().length,
+            w: window.innerWidth, h: window.innerHeight})`,
+        });
+        let probe = {};
+        try { probe = JSON.parse(result.value); } catch { /* ignore */ }
+        window.desktop?.log('panel-probe', { id: adapter.svc.id, ...probe });
+        const blank = !probe.href || probe.href === 'about:blank' ||
+          (probe.ready === 'complete' && !probe.text);
+        if (blank && !adapter.probeRetried) {
+          adapter.probeRetried = true;
+          window.desktop?.log('panel-probe-reload', { id: adapter.svc.id });
+          await plugin.loadUrl({ id: adapter.svc.id, url: adapter.currentUrl });
+          scheduleProbe(adapter, 6000);
+        }
+      } catch (err) {
+        window.desktop?.log('panel-probe-failed',
+          { id: adapter.svc.id, error: String(err?.message || err) });
+      }
+    }, delay);
+    if (timer && typeof timer.unref === 'function') timer.unref();
   }
 
   // --- Synchronizace polohy nativních panelů ---------------------------

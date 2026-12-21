@@ -26,6 +26,7 @@ import android.webkit.RenderProcessGoneDetail;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
+import android.webkit.WebResourceResponse;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
@@ -165,6 +166,7 @@ public class PolyMindWebViewsPlugin extends Plugin {
                 }
             });
             view.setBackgroundColor(0xFF0B0E17);
+            view.setLayerType(View.LAYER_TYPE_HARDWARE, null);
             view.setVisibility(View.GONE);
             FrameLayout content = getActivity().findViewById(android.R.id.content);
             // Plná velikost hned při vytvoření: stránka načtená do
@@ -177,6 +179,19 @@ public class PolyMindWebViewsPlugin extends Plugin {
             if (url != null) view.loadUrl(url);
             call.resolve();
         });
+    }
+
+    private void nativeLog(String event, String data) {
+        new Thread(() -> {
+            try {
+                String time = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss",
+                        Locale.US).format(new Date());
+                try (FileWriter writer = new FileWriter(logFile(), true)) {
+                    writer.write(time + " [info] " + event + " " + data + "\n");
+                }
+            } catch (Exception ignored) {
+            }
+        }).start();
     }
 
     private class PanelClient extends WebViewClient {
@@ -205,6 +220,7 @@ public class PolyMindWebViewsPlugin extends Plugin {
 
         @Override
         public void onPageStarted(WebView view, String url, Bitmap favicon) {
+            nativeLog("panel-page-started", id + " " + url);
             emitNavigation(id, "navigate", url);
         }
 
@@ -215,6 +231,9 @@ public class PolyMindWebViewsPlugin extends Plugin {
 
         @Override
         public void onPageFinished(WebView view, String url) {
+            nativeLog("panel-page-finished",
+                    id + " " + url + " title=" + view.getTitle()
+                            + " progress=" + view.getProgress());
             CookieManager.getInstance().flush();
             emitNavigation(id, "finish", url);
         }
@@ -222,6 +241,10 @@ public class PolyMindWebViewsPlugin extends Plugin {
         @Override
         public void onReceivedError(WebView view, WebResourceRequest request,
                                     WebResourceError error) {
+            nativeLog("panel-page-error", id + " " + request.getUrl()
+                    + " code=" + error.getErrorCode()
+                    + " " + error.getDescription()
+                    + " mainFrame=" + request.isForMainFrame());
             if (request.isForMainFrame()) {
                 emitNavigation(id, "fail", request.getUrl().toString());
                 String failedUrl = request.getUrl().toString();
@@ -232,6 +255,15 @@ public class PolyMindWebViewsPlugin extends Plugin {
                         + failedUrl + "'>Zkusit znovu</a></p></body></html>";
                 view.loadDataWithBaseURL(failedUrl, html,
                         "text/html", "utf-8", null);
+            }
+        }
+
+        @Override
+        public void onReceivedHttpError(WebView view,
+                WebResourceRequest request, WebResourceResponse response) {
+            if (request.isForMainFrame()) {
+                nativeLog("panel-http-error", id + " " + request.getUrl()
+                        + " status=" + response.getStatusCode());
             }
         }
 
@@ -416,7 +448,15 @@ public class PolyMindWebViewsPlugin extends Plugin {
                 params.topMargin = Math.round((float) y * density);
                 view.setLayoutParams(params);
                 view.setVisibility(visible ? View.VISIBLE : View.GONE);
-                if (visible && front) view.bringToFront();
+                if (visible) {
+                    // WebView načtený skrytý se někdy po zobrazení
+                    // nepřekreslí (bílá plocha); explicitní resume
+                    // a invalidate ho k vykreslení donutí.
+                    view.onResume();
+                    view.requestLayout();
+                    view.invalidate();
+                    if (front) view.bringToFront();
+                }
             }
             call.resolve();
         });
