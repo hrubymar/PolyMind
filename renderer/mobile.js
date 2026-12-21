@@ -17,13 +17,29 @@
 // vytvářejí líně až při prvním zobrazení nebo odeslání.
 (() => {
   const cap = window.Capacitor;
-  if (!cap || typeof cap.isNativePlatform !== 'function' ||
-      !cap.isNativePlatform()) return;
+  const nativePlatform = cap && (
+    (typeof cap.isNativePlatform === 'function' && cap.isNativePlatform()) ||
+    (typeof cap.getPlatform === 'function' &&
+      ['android', 'ios'].includes(cap.getPlatform())));
+  if (!nativePlatform) return;
 
   const plugin = cap.registerPlugin('PolyMindWebViews');
   const platform = typeof cap.getPlatform === 'function'
     ? cap.getPlatform() : 'android';
   document.body.classList.add('mobile');
+
+  // Celá plocha: systémové lišty (stavová i navigační tlačítka)
+  // schovat; gesto/swipe od okraje je dočasně ukáže. Po návratu
+  // do aplikace nebo zavření klávesnice je schovat znovu.
+  const systemBars = cap.registerPlugin('SystemBars');
+  const hideSystemBars = () => {
+    try { systemBars.hide().catch(() => {}); } catch { /* starší build */ }
+  };
+  hideSystemBars();
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) hideSystemBars();
+  });
+  window.addEventListener('focus', hideSystemBars);
 
   // Desktopový web je výchozí: stránky pak vypadají jako na počítači
   // a automatizace (hledání vstupu, nový chat) používá stejné prvky
@@ -50,6 +66,12 @@
   }
 
   plugin.addListener('navigation', (data) => {
+    // Diagnostika prázdných panelů: typ události a hostitel do logu.
+    try {
+      const host = data.url ? new URL(data.url).host : '';
+      window.desktop?.log('panel-navigation',
+        { id: data.id, type: data.type, host });
+    } catch { /* log není kritický */ }
     const adapter = adapters.get(data.id);
     if (!adapter) return;
     if (data.url) adapter.currentUrl = data.url;

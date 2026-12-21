@@ -18,7 +18,9 @@
   },
   "plugins": {
     "SystemBars": {
-      "style": "DARK"
+      "style": "DARK",
+      "hidden": true,
+      "insetsHandling": "css"
     }
   }
 }

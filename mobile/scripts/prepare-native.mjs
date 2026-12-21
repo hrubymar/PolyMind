@@ -44,6 +44,19 @@ function patch(file, replacements) {
   writeFileSync(file, text);
   console.log(`Patchnuto: ${file}`);
 }
+// Verze se přepisuje regexem, aby opakovaný prepare po bumpu verze
+// fungoval i nad už vygenerovaným projektem (ne jen nad šablonou).
+function patchRegex(file, replacements) {
+  let text = readFileSync(file, 'utf8');
+  for (const [pattern, to] of replacements) {
+    if (!pattern.test(text)) {
+      throw new Error(`Patch selhal, v ${file} chybí: ${pattern}`);
+    }
+    text = text.replace(pattern, to);
+  }
+  writeFileSync(file, text);
+  console.log(`Patchnuto: ${file}`);
+}
 function generateIcon(size, out) {
   mkdirSync(dirname(out), { recursive: true });
   execFileSync(process.execPath, [
@@ -78,9 +91,9 @@ if (platform === 'android') {
   ]);
 
   const gradleFile = join(mobileRoot, 'android', 'app', 'build.gradle');
-  patch(gradleFile, [
-    ['versionCode 1', `versionCode ${versionCode}`],
-    ['versionName "1.0"', `versionName "${version}"`],
+  patchRegex(gradleFile, [
+    [/versionCode \d+/, `versionCode ${versionCode}`],
+    [/versionName "[^"]*"/, `versionName "${version}"`],
   ]);
   // Stabilní podpis debug APK z CI secretů, aby šly aktualizace
   // instalovat přes předchozí verzi bez odinstalace (a ztráty
@@ -141,17 +154,11 @@ if (platform === 'android') {
     writeFileSync(pbxproj, pbx);
     console.log(`Patchnuto: ${pbxproj}`);
   }
-  patch(pbxproj, [
-    ['MARKETING_VERSION = 1.0;', `MARKETING_VERSION = ${version};`],
-    ['CURRENT_PROJECT_VERSION = 1;', `CURRENT_PROJECT_VERSION = ${versionCode};`],
+  patchRegex(pbxproj, [
+    [/MARKETING_VERSION = [^;]+;/g, `MARKETING_VERSION = ${version};`],
+    [/CURRENT_PROJECT_VERSION = [^;]+;/g,
+      `CURRENT_PROJECT_VERSION = ${versionCode};`],
   ]);
-  // replace() výše nahradí jen první výskyt; verze je v projektu dvakrát
-  // (Debug/Release), proto druhý průchod bez kontroly.
-  let pbx2 = readFileSync(pbxproj, 'utf8');
-  pbx2 = pbx2.replaceAll('MARKETING_VERSION = 1.0;', `MARKETING_VERSION = ${version};`);
-  pbx2 = pbx2.replaceAll('CURRENT_PROJECT_VERSION = 1;',
-    `CURRENT_PROJECT_VERSION = ${versionCode};`);
-  writeFileSync(pbxproj, pbx2);
 
   patch(join(appDir, 'Info.plist'), [
     ['<key>UIViewControllerBasedStatusBarAppearance</key>',

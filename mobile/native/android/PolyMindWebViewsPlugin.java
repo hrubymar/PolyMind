@@ -164,9 +164,15 @@ public class PolyMindWebViewsPlugin extends Plugin {
                 } catch (Exception ignored) {
                 }
             });
+            view.setBackgroundColor(0xFF0B0E17);
             view.setVisibility(View.GONE);
             FrameLayout content = getActivity().findViewById(android.R.id.content);
-            content.addView(view, new FrameLayout.LayoutParams(0, 0));
+            // Plná velikost hned při vytvoření: stránka načtená do
+            // nulového viewportu se na některých webech (Muse) po
+            // zvětšení nepřekreslí a panel zůstane bílý/prázdný.
+            content.addView(view, new FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT));
             views.put(id, view);
             if (url != null) view.loadUrl(url);
             call.resolve();
@@ -218,6 +224,14 @@ public class PolyMindWebViewsPlugin extends Plugin {
                                     WebResourceError error) {
             if (request.isForMainFrame()) {
                 emitNavigation(id, "fail", request.getUrl().toString());
+                String failedUrl = request.getUrl().toString();
+                String html = "<html><body style='background:#0b0e17;color:#e8eaf0;"
+                        + "font-family:sans-serif;padding:24px'>"
+                        + "<h3>Stránku se nepodařilo načíst</h3><p>"
+                        + failedUrl + "</p><p><a style='color:#7dd3fc' href='"
+                        + failedUrl + "'>Zkusit znovu</a></p></body></html>";
+                view.loadDataWithBaseURL(failedUrl, html,
+                        "text/html", "utf-8", null);
             }
         }
 

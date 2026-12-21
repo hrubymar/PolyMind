@@ -68,7 +68,11 @@ public class PolyMindWebViewsPlugin: CAPPlugin, CAPBridgedPlugin {
             config.allowsInlineMediaPlayback = true
             config.mediaTypesRequiringUserActionForPlayback = []
             config.userContentController.add(self, name: "polyMindBridge")
-            let view = WKWebView(frame: .zero, configuration: config)
+            // Plná velikost hned při vytvoření, jinak se stránka
+            // načtená do nulového viewportu nemusí překreslit.
+            let initialFrame = bridge?.viewController?.view.bounds
+                ?? UIScreen.main.bounds
+            let view = WKWebView(frame: initialFrame, configuration: config)
             view.navigationDelegate = self
             view.uiDelegate = self
             view.allowsBackForwardNavigationGestures = true

@@ -71,6 +71,8 @@ function makeWorld() {
     createElement: (tag) => new FakeElement(tag),
     getElementById: (id) => elements[id] || null,
     querySelector: () => null,
+    addEventListener: () => {},
+    hidden: false,
   };
   // Overlay prvky existují a jsou schované (žádný overlay otevřený).
   for (const id of ['settings-backdrop', 'arbiter-backdrop', 'polymind-column']) {
@@ -83,7 +85,9 @@ function makeWorld() {
     Capacitor: {
       isNativePlatform: () => true,
       getPlatform: () => 'android',
-      registerPlugin: () => plugin,
+      registerPlugin: (name) => name === 'SystemBars'
+        ? { hide: async () => { calls.push(['systemBarsHide']); } }
+        : plugin,
     },
     addEventListener: () => {},
     visualViewport: null,
