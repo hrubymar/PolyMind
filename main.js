@@ -3,9 +3,24 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { createUpdater } = require('./updater');
 
-// Přejmenování na PolyMind nesmí zahodit přihlášení a nastavení:
-// userData zůstává v původním adresáři MyAIClient.
-app.setPath('userData', path.join(app.getPath('appData'), 'MyAIClient'));
+// Data aplikace žijí v adresáři PolyMind. Při prvním spuštění po
+// přejmenování se sem přesune původní datový adresář (přihlášení,
+// nastavení, historie), aby se nic neztratilo.
+{
+  const appData = app.getPath('appData');
+  const userDataDir = path.join(appData, 'PolyMind');
+  const legacyDir = path.join(appData, 'MyAIClient');
+  try {
+    if (!fs.existsSync(userDataDir) && fs.existsSync(legacyDir)) {
+      fs.renameSync(legacyDir, userDataDir);
+    }
+  } catch {
+    // Přesun se nepovedl (jiný disk, práva): zkusit kopii, jinak
+    // aplikace nastartuje s prázdným profilem v novém adresáři.
+    try { fs.cpSync(legacyDir, userDataDir, { recursive: true }); } catch { /* prázdný profil */ }
+  }
+  app.setPath('userData', userDataDir);
+}
 
 // Panely nesmí usínat ani při překrytém/neaktivním okně: jinak se
 // realtime spojení (notifikace, žádosti o schválení v Muse) utrhne

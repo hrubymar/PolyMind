@@ -4,7 +4,7 @@
     "email": "47414608+hrubymar@users.noreply.github.com"
   },
   "build": {
-    "appId": "cz.martin.my-ai-client",
+    "appId": "cz.martin.polymind",
     "files": [
       "main.js",
       "updater.js",
@@ -34,7 +34,7 @@
   },
   "license": "MIT",
   "main": "main.js",
-  "name": "my-ai-client",
+  "name": "polymind",
   "scripts": {
     "dist": "electron-builder --publish never",
     "dist:linux": "electron-builder --linux --publish never",
@@ -45,10 +45,10 @@
     "predist:win": "node scripts/generate-icon.js",
     "start": "electron ."
   },
-  "version": "1.3.0",
+  "version": "1.3.1",
   "homepage": "https://github.com/hrubymar/PolyMind",
   "engines": {
     "node": ">=26"
   },
-  "desktopName": "my-ai-client.desktop"
+  "desktopName": "polymind.desktop"
 }
