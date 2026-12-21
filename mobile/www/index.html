@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self'; script-src 'self'; connect-src 'self' https://api.github.com">
+  <title>PolyMind</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header id="toolbar">
+    <div class="brand" title="PolyMind — Many minds, one workspace">
+      <svg class="orb" viewBox="0 0 48 48" aria-hidden="true">
+        <defs>
+          <linearGradient id="brain-grad" x1="0" y1="0" x2="1" y2="0">
+            <stop offset="0" stop-color="#7dd3fc"/>
+            <stop offset=".5" stop-color="#c4b5fd"/>
+            <stop offset="1" stop-color="#f9a8d4"/>
+          </linearGradient>
+        </defs>
+        <ellipse cx="24" cy="24" rx="21" ry="8" fill="none" stroke="#22d3ee" stroke-width="2.4" transform="rotate(-24 24 24)"/>
+        <ellipse cx="24" cy="24" rx="21" ry="8" fill="none" stroke="#a78bfa" stroke-width="2.4" transform="rotate(36 24 24)"/>
+        <ellipse cx="24" cy="24" rx="21" ry="8" fill="none" stroke="#f472b6" stroke-width="2.4" transform="rotate(93 24 24)"/>
+        <g fill="url(#brain-grad)">
+          <circle cx="17.5" cy="20" r="6.5"/><circle cx="30.5" cy="20" r="6.5"/>
+          <circle cx="20" cy="15.5" r="5.5"/><circle cx="28" cy="15.5" r="5.5"/>
+          <circle cx="16.5" cy="26.5" r="5.5"/><circle cx="31.5" cy="26.5" r="5.5"/>
+          <circle cx="24" cy="22" r="8"/>
+        </g>
+        <path d="M24 13c1.2 3-1.2 5 0 8s-1.2 5 0 8" fill="none" stroke="#1e1b4b" stroke-width="1.6" stroke-linecap="round"/>
+        <path d="M17 19c1.8-1.6 4-1.4 5.4.4M31 19c-1.8-1.6-4-1.4-5.4.4M17.5 26c1.6-1.8 4-2 5.6-.6M30.5 26c-1.6-1.8-4-2-5.6-.6" fill="none" stroke="#1e1b4b" stroke-width="1.4" stroke-linecap="round" opacity=".65"/>
+      </svg>
+      <span class="brand-name">Poly<span>Mind</span></span>
+    </div>
+    <div id="show-toggles" role="group" aria-label="Zobrazené služby"></div>
+    <span class="spacer"></span>
+    <span class="hint" data-i18n="hint">Ctrl+1 to 9 switches AI panels</span>
+    <button id="kofi-button" class="icon-button"
+      data-i18n-aria="buyCoffee" data-i18n-title="buyCoffee"
+      aria-label="Buy me a coffee" title="Buy me a coffee">
+      <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor"
+        stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M17 8h1a4 4 0 1 1 0 8h-1"/>
+        <path d="M3 8h14v9a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4Z"/>
+        <path d="M6 2v2M10 2v2M14 2v2"/>
+      </svg>
+    </button>
+    <button id="settings-toggle" class="icon-button" aria-pressed="false"
+      data-i18n-aria="settings" data-i18n-title="settings" aria-label="Settings" title="Settings">
+      <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor"
+        stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <circle cx="12" cy="12" r="3.2"/>
+        <path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06A1.7 1.7 0 0 0 15 19.4a1.7 1.7 0 0 0-1 1.55V21a2 2 0 1 1-4 0v-.09A1.7 1.7 0 0 0 9 19.4a1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-1.55-1H3a2 2 0 1 1 0-4h.09A1.7 1.7 0 0 0 4.6 9a1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.7 1.7 0 0 0 9 4.6a1.7 1.7 0 0 0 1-1.55V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1 1.51 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.7 1.7 0 0 0 19.4 9c.24.6.86 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.51 1z"/>
+      </svg>
+    </button>
+  </header>
+
+  <section id="update-banner" hidden>
+    <span id="update-text" role="status"></span>
+    <button id="update-action" data-i18n="downloadInstall">Download and install</button>
+    <button id="update-dismiss" data-i18n-title="hideUntilNextCheck" title="Hide until next check">✕</button>
+  </section>
+
+  <div id="arbiter-backdrop" hidden>
+    <section id="arbiter-results" role="dialog" aria-modal="true" aria-labelledby="arbiter-results-title">
+      <div id="arbiter-results-head">
+        <h2 id="arbiter-results-title" data-i18n="arbiterResults">Arbiter results</h2>
+        <span class="spacer"></span>
+        <button id="arbiter-results-close" data-i18n-title="closePanel" title="Close">✕</button>
+      </div>
+      <div id="arbiter-results-body"></div>
+    </section>
+  </div>
+  <div id="settings-backdrop" hidden>
+    <section id="settings" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+      <div id="settings-head">
+        <h2 id="settings-title" data-i18n="settings">Settings</h2>
+        <span class="spacer"></span>
+        <button id="settings-close" data-i18n-title="closePanel" title="Close">✕</button>
+      </div>
+      <div id="settings-body">
+        <nav id="settings-nav">
+          <button data-section="general" aria-pressed="true" data-i18n="settingsGeneral">General</button>
+          <button data-section="ai" aria-pressed="false">AI</button>
+          <button data-section="dev" aria-pressed="false" data-i18n="settingsDevelopment">Development</button>
+          <button data-section="updates" aria-pressed="false" data-i18n="updates">Updates</button>
+        </nav>
+        <div id="settings-content">
+          <div class="settings-panel" data-section-panel="general">
+            <div class="settings-group">
+              <h3 data-i18n="language">Language</h3>
+              <select id="language-select"></select>
+            </div>
+            <div class="settings-group">
+              <h3 data-i18n="layout">Screen split</h3>
+              <label class="radio"><input type="radio" name="layout" value="columns"> <span data-i18n="columns">Columns</span></label>
+              <label class="radio"><input type="radio" name="layout" value="rows"> <span data-i18n="rows">Rows</span></label>
+              <label class="radio"><input type="radio" name="layout" value="grid"> <span data-i18n="grid">Squares (grid)</span></label>
+            </div>
+            <div class="settings-group">
+              <h3 data-i18n="diagnostics">Diagnostics</h3>
+              <p class="settings-hint" data-i18n="logHint">When sending, relay or hand-over misbehaves, reproduce it and send this log file for analysis.</p>
+              <label class="radio"><input type="checkbox" id="auto-refresh-muse"> <span data-i18n="autoRefreshMuse">Auto-refresh the idle Muse panel (notifications and approvals)</span></label>
+              <div class="log-actions">
+                <button id="log-open" data-i18n="openLog">Open log</button>
+                <button id="log-show" data-i18n="showLogFolder">Show in folder</button>
+              </div>
+              <p class="settings-hint" id="log-path"></p>
+            </div>
+          </div>
+          <div class="settings-panel" data-section-panel="ai" hidden>
+            <div class="settings-group">
+              <h3 data-i18n="aiClientsOrder">AI clients — order and visibility in choices</h3>
+              <div id="order-list-ai"></div>
+            </div>
+            <div class="settings-group">
+              <h3 data-i18n="pillBehavior">Pill behavior</h3>
+              <label class="radio"><input type="radio" name="pill-behavior" value="toggle"> <span data-i18n="pillToggle">PolyMind (multiple panels)</span></label>
+              <label class="radio"><input type="radio" name="pill-behavior" value="tabs"> <span data-i18n="pillTabs">Tabs (one panel)</span></label>
+            </div>
+          </div>
+          <div class="settings-panel" data-section-panel="dev" hidden>
+            <div class="settings-group">
+              <h3 data-i18n="devOrder">Dev — order and visibility in choices</h3>
+              <div id="order-list-dev"></div>
+            </div>
+            <div class="settings-group">
+              <h3 data-i18n="devBehavior">GitHub and Azure DevOps</h3>
+              <label class="radio"><input type="radio" name="dev-behavior" value="panel"> <span data-i18n="devPanel">Part of the screen (panel)</span></label>
+              <label class="radio"><input type="radio" name="dev-behavior" value="full"> <span data-i18n="devFull">Full screen (toggle)</span></label>
+            </div>
+          </div>
+          <div class="settings-panel" data-section-panel="updates" hidden>
+            <div class="settings-group">
+              <h3 data-i18n="updates">Updates</h3>
+              <div class="update-row"><span data-i18n="version">Version</span> <span id="app-version">…</span></div>
+              <div class="update-row">
+                <button id="update-check" data-i18n="checkUpdates">Check for updates</button>
+              </div>
+              <div class="update-row" id="update-status" data-i18n="updatesAuto">The app checks GitHub for new versions itself.</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <div id="workspace">
+    <aside id="polymind-column" hidden>
+      <div class="pane-head polymind-head">
+        <span class="pane-title">
+          <span class="dot polymind-dot"></span>
+          <strong>Poly<span>Mind</span></strong>
+        </span>
+        <span class="spacer"></span>
+        <button id="polymind-close" class="pane-close" data-i18n-title="closePanel" title="Close panel">✕</button>
+      </div>
+      <div id="polymind-body">
+        <section id="composer">
+          <div id="mode-toggle" role="group" aria-label="Režim odeslání">
+            <button id="mode-new" aria-pressed="true" data-i18n="modeNew">New conversation</button>
+            <button id="mode-continue" aria-pressed="false" data-i18n="modeContinue">Continue</button>
+            <button id="mode-relay" aria-pressed="false" data-i18n="modeRelay">Relay</button>
+            <button id="mode-arbiter" aria-pressed="false" data-i18n="modeArbiter">Arbiter</button>
+          </div>
+          <div id="relay-config" hidden>
+            <label class="relay-field">
+              <span data-i18n="relayStyle">Style</span>
+              <select id="relay-style">
+                <option value="chain" data-i18n="relayChain">Relay: critique and fix</option>
+                <option value="debate" data-i18n="relayDebate">Debate: against each other</option>
+              </select>
+            </label>
+            <label class="relay-field">
+              <span data-i18n="relayRounds">Rounds</span>
+              <input id="relay-rounds" type="number" min="1" max="10" step="1" value="2">
+            </label>
+            <button id="relay-show" data-i18n="arbiterShow">Show results</button>
+            <p id="relay-hint" data-i18n="relayHint">The selected AIs take turns in the order of the pills. The first one answers, the next critiques, the first fixes it.</p>
+          </div>
+          <div id="arbiter-config" hidden>
+            <label class="relay-field">
+              <span data-i18n="arbiterLabel">Arbiter AI</span>
+              <select id="arbiter-select"></select>
+            </label>
+            <button id="arbiter-show" data-i18n="arbiterShow">Show results</button>
+            <p id="arbiter-hint" data-i18n="arbiterHint">The prompt goes to the selected AIs, PolyMind waits for their answers, and the arbiter AI compares and evaluates them. The arbiter itself does not compete.</p>
+          </div>
+          <textarea id="prompt" rows="5" data-i18n-placeholder="promptPlaceholder" placeholder="Write your prompt…"></textarea>
+          <span class="toolbar-label" data-i18n="sendTo">Send to:</span>
+          <div id="send-toggles" role="group" aria-label="AI pro odeslání"></div>
+          <button id="send" data-i18n="send">Send</button>
+          <button id="relay-stop" hidden data-i18n="relayStop">Stop relay</button>
+          <span id="status" role="status"></span>
+        </section>
+        <section id="history-panel">
+          <h3 data-i18n="history">History</h3>
+          <div id="history-tools">
+            <input id="history-search" type="search" data-i18n-placeholder="historySearch" placeholder="Search history…">
+            <button id="history-clear" data-i18n="clearHistory">Clear history</button>
+          </div>
+          <div id="history-list"></div>
+        </section>
+      </div>
+    </aside>
+    <div id="column-divider" hidden></div>
+    <main id="panes"></main>
+  </div>
+
+  <script src="i18n.js"></script>
+  <script src="mobile.js"></script>
+  <script src="renderer.js"></script>
+</body>
+</html>

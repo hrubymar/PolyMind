@@ -1814,6 +1814,10 @@ async function runRelay(topic, targets) {
     style, rounds, services: targets.map((svc) => svc.id),
     topicLength: topic.length, topicPreview: topic.slice(0, 200),
   });
+  const relayResultData = {
+    at: new Date().toISOString(), topic, style, rounds, turns: [],
+  };
+  saveRelayResult(relayResultData);
   const entry = recordHistory('relay', topic,
     targets.map((svc) => ({ svc, ok: false, url: '' })),
     { relay: { style, rounds } });
@@ -1850,6 +1854,7 @@ async function runRelay(topic, targets) {
       throw err;
     }
     statusEl.textContent = t('relayWaiting', { name: svc.name });
+    const turnStart = Date.now();
     let answer;
     try {
       answer = await waitForAnswer(svc, prompt, before, token);
@@ -1857,6 +1862,11 @@ async function runRelay(topic, targets) {
       if (!err.cancelled) err.svc = svc;
       throw err;
     }
+    relayResultData.turns.push({
+      name: svc.name, step: tpl.steps[step],
+      ms: Date.now() - turnStart, answer,
+    });
+    saveRelayResult(relayResultData);
     entry.followUps.push({
       at: new Date().toISOString(),
       mode: 'relay',
@@ -2941,6 +2951,8 @@ function renderMarkdownLite(text) {
 }
 function showArbiterResults() {
   const backdrop = document.getElementById('arbiter-backdrop');
+  document.getElementById('arbiter-results-title').textContent =
+    t('arbiterResults');
   const body = document.getElementById('arbiter-results-body');
   if (!arbiterResult) {
     body.innerHTML = `<p>${escapeHtml(t('arbiterNoResults'))}</p>`;
@@ -2974,3 +2986,48 @@ document.getElementById('arbiter-backdrop')
   .addEventListener('click', (event) => {
     if (event.target.id === 'arbiter-backdrop') event.target.hidden = true;
   });
+
+// --- Stránka výsledků štafety ----------------------------------------------
+// Tahy se ukládají průběžně, takže tabulka ukazuje konverzaci i po
+// zastavení nebo chybě uprostřed.
+let relayResult = null;
+try {
+  relayResult = JSON.parse(localStorage.getItem('relayResult') || 'null');
+} catch { relayResult = null; }
+function saveRelayResult(result) {
+  relayResult = result;
+  try {
+    localStorage.setItem('relayResult', JSON.stringify(result));
+  } catch { /* příliš velké odpovědi, zůstane jen v paměti */ }
+}
+function showRelayResults() {
+  const backdrop = document.getElementById('arbiter-backdrop');
+  const body = document.getElementById('arbiter-results-body');
+  document.getElementById('arbiter-results-title').textContent =
+    t('relayResults');
+  if (!relayResult || !relayResult.turns || !relayResult.turns.length) {
+    body.innerHTML = `<p>${escapeHtml(t('relayNoResults'))}</p>`;
+  } else {
+    const r = relayResult;
+    const rows = r.turns.map((turn, i) =>
+      `<tr><td>${i + 1}</td>` +
+      `<td><strong>${escapeHtml(turn.name)}</strong></td>` +
+      `<td>${escapeHtml(turn.step)}</td>` +
+      `<td>${escapeHtml(formatMs(turn.ms))}</td>` +
+      `<td class="answer">${escapeHtml(turn.answer)}</td></tr>`).join('');
+    body.innerHTML =
+      `<h3>${escapeHtml(t('arbiterPrompt'))}</h3>` +
+      `<div class="arbiter-prompt">${escapeHtml(r.topic)}</div>` +
+      `<h3>${escapeHtml(t('relayConversation'))}</h3>` +
+      `<table class="arbiter-table"><thead><tr>` +
+      `<th>${escapeHtml(t('relayColTurn'))}</th>` +
+      `<th>${escapeHtml(t('arbiterColAi'))}</th>` +
+      `<th>${escapeHtml(t('relayColStep'))}</th>` +
+      `<th>${escapeHtml(t('arbiterColTime'))}</th>` +
+      `<th>${escapeHtml(t('arbiterColAnswer'))}</th></tr></thead>` +
+      `<tbody>${rows}</tbody></table>`;
+  }
+  backdrop.hidden = false;
+}
+document.getElementById('relay-show')
+  .addEventListener('click', showRelayResults);
