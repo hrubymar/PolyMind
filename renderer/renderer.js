@@ -246,7 +246,9 @@ function createPane(svc) {
     view.addEventListener('did-finish-load', () => { lastMuseLoadAt = Date.now(); });
   }
 
+  const navButtons = {};
   pane.querySelectorAll('[data-act]').forEach((btn) => {
+    navButtons[btn.dataset.act] = btn;
     btn.addEventListener('click', () => {
       const act = btn.dataset.act;
       if (act === 'back' && view.canGoBack()) view.goBack();
@@ -256,6 +258,21 @@ function createPane(svc) {
       if (act === 'close') closePane(svc);
     });
   });
+  // Šipky zpět/vpřed zašednou, když není kam jít (desktop i mobil;
+  // mobilní adapter stav drží z navigačních událostí pluginu).
+  const refreshNavButtons = () => {
+    try {
+      if (navButtons.back) navButtons.back.disabled = !view.canGoBack();
+      if (navButtons.forward) {
+        navButtons.forward.disabled = !view.canGoForward();
+      }
+    } catch { /* webview ještě není dom-ready */ }
+  };
+  refreshNavButtons();
+  for (const type of ['did-navigate', 'did-navigate-in-page',
+                      'did-finish-load', 'dom-ready']) {
+    view.addEventListener(type, refreshNavButtons);
+  }
   if (svc.ai) {
     view.addEventListener('did-finish-load', () => {
       setTimeout(() => refreshUsage(svc), 2500);

@@ -184,7 +184,7 @@ public class PolyMindWebViewsPlugin extends Plugin {
                     builder.setPlatformVersion("14.0.0")
                             .setModel("Pixel 8");
                 } else {
-                    builder.setArchitecture("x86").setBitness("64");
+                    builder.setArchitecture("x86").setBitness(64);
                 }
                 UserAgentMetadata metadata = builder.build();
                 WebSettingsCompat.setUserAgentMetadata(

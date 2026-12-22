@@ -286,7 +286,13 @@ button:disabled { opacity: .55; cursor: default; transform: none; }
   user-select: none;
 }
 .pane-head .dot { opacity: 1; box-shadow: 0 0 7px var(--svc); }
-.pane-head strong { font-size: 13.5px; letter-spacing: .02em; white-space: nowrap; }
+.pane-head .pane-title {
+  display: flex; align-items: center; gap: 7px; min-width: 0;
+}
+.pane-head strong {
+  font-size: 13.5px; letter-spacing: .02em; white-space: nowrap;
+  overflow: hidden; text-overflow: ellipsis;
+}
 .pane-head .spacer { flex: 1; }
 .pane-head button {
   padding: 3px 10px;
@@ -294,6 +300,7 @@ button:disabled { opacity: .55; cursor: default; transform: none; }
   border-radius: 999px;
   background: rgba(255, 255, 255, .04);
 }
+.pane-head button:disabled { opacity: .32; cursor: default; }
 
 /* Výška musí být explicitní, jinak guest zůstane na výchozích 150 px. */
 webview { display: flex; width: 100%; height: 100%; min-height: 0; border: 0; background: #fff; }
@@ -889,13 +896,24 @@ body.mobile #history-panel {
 }
 body.mobile #composer-wrap { overflow: visible; }
 
-/* --- Mobil fullscreen (1.5.1): jeden řádek pilulek, bez navigačních
-   tlačítek panelu, panel přes celou plochu. Platí přes body.mobile
-   i přes šířku okna, aby layout držel, i kdyby detekce mobilu
-   v mobile.js z jakéhokoli důvodu neprošla. Systémové lišty
-   schovává SystemBars (capacitor.config + mobile.js). --- */
-body.mobile .pane-head button[data-act] { display: none; }
-body.mobile .pane-head { padding: 4px 10px; }
+/* --- Mobil fullscreen (1.5.1): jeden řádek pilulek, panel přes
+   celou plochu. Platí přes body.mobile i přes šířku okna, aby
+   layout držel, i kdyby detekce mobilu v mobile.js z jakéhokoli
+   důvodu neprošla. Systémové lišty schovává SystemBars
+   (capacitor.config + mobile.js).
+   Navigační tlačítka panelu (zpět/vpřed/refresh/domů) jsou od
+   1.5.6 na mobilu zpět jako na desktopu (Martinův požadavek
+   2026-12-22), jen větší pro prst; zavírací ✕ na mobilu není,
+   panel se přepíná pilulkami. --- */
+body.mobile .pane-head { padding: 4px 8px; gap: 6px; }
+body.mobile .pane-head .pane-title {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis;
+}
+body.mobile .pane-head button[data-act] {
+  flex: none; min-width: 42px; height: 36px; padding: 0 8px;
+  font-size: 16px; line-height: 1;
+}
+body.mobile .pane-head button[data-act="close"] { display: none; }
 body.mobile .pane-foot {
   padding: 4px 10px calc(4px + env(safe-area-inset-bottom));
 }
@@ -923,8 +941,15 @@ body.mobile .continue-btn { padding: 7px 16px; font-size: 13px; }
   #show-toggles .toggle { flex: none; padding: 8px 12px 8px 10px; }
   .toggle-separator { margin: 0 2px; }
   #toolbar .icon-button { width: 40px; height: 40px; flex: none; }
-  .pane-head { padding: 4px 10px; }
-  .pane-head button[data-act] { display: none; }
+  .pane-head { padding: 4px 8px; gap: 6px; }
+  .pane-head .pane-title {
+    min-width: 0; overflow: hidden; text-overflow: ellipsis;
+  }
+  .pane-head button[data-act] {
+    flex: none; min-width: 42px; height: 36px; padding: 0 8px;
+    font-size: 16px; line-height: 1;
+  }
+  .pane-head button[data-act="close"] { display: none; }
   .pane-foot { padding: 4px 10px calc(4px + env(safe-area-inset-bottom)); }
   .continue-btn { padding: 7px 16px; font-size: 13px; }
 }
