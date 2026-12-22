@@ -21,7 +21,8 @@
     'grok', 'kimi']);
 
   // signals: { password, emailForm, magicLink, loginButton,
-  //   loginUrl, composer, generating, account, signOut }
+  //   loginUrl, composer, generating, account, signOut,
+  //   downloadApp, url }
   // Vrací { state: 'in'|'out'|'unknown', reason } – reason se
   // loguje do diagnostiky, ať je z logu poznat, proč se tlačítko
   // ukázalo/schovalo.
@@ -33,6 +34,13 @@
     // stránka („Check your email“), nebo viditelné Sign in
     // tlačítko bez účtu (guest režim ChatGPT apod.).
     if (s.magicLink) return { state: 'out', reason: 'magic-link' };
+    // Marketingová „Download the app“ landing bez composeru
+    // (Copilot na mobilu) není přihlášený chat, i když stránka
+    // ukazuje Microsoft avatar („ME“) – účet v hlavičce
+    // microsoft.com neznamená přihlášení do Copilot chatu.
+    if (s.downloadApp && !s.composer && !s.generating) {
+      return { state: 'out', reason: 'app-download-landing' };
+    }
     if (s.password) return { state: 'out', reason: 'password-form' };
     if (s.emailForm && (s.loginUrl || s.loginButton)) {
       return { state: 'out', reason: 'email-form' };
@@ -63,12 +71,36 @@
     return { state: 'unknown', reason: s.composer ? 'guest-composer' : 'no-signal' };
   }
 
+  // Má se panel ze stránky bez chatu přesměrovat na přímý
+  // přihlašovací vstup služby (svc.signInUrl)? Jen jistě
+  // nepřihlášený, bez composeru, a jen z kořene domény služby
+  // (landing stránka) – ne z login stránky samotné ani z
+  // konkrétní konverzace. Vrací URL, nebo null.
+  function signInRedirectUrl(service, auth, signals) {
+    const s = signals || {};
+    if (!service || !service.signInUrl) return null;
+    if (!auth || auth.state !== 'out') return null;
+    if (s.composer || s.generating) return null;
+    try {
+      const current = new URL(s.url || '');
+      const signIn = new URL(service.signInUrl);
+      const home = new URL(service.home || service.signInUrl);
+      const hosts = new Set([signIn.hostname, home.hostname]);
+      if (!hosts.has(current.hostname)) return null;
+      if (current.pathname !== '/' && current.pathname !== '') {
+        return null;
+      }
+      return service.signInUrl;
+    } catch { return null; }
+  }
+
   // UI pravidlo: skrýt jen při jistém přihlášení.
   function linkButtonHidden(state) {
     return state === 'in';
   }
 
-  const api = { classifyAuth, linkButtonHidden, GUEST_OK: [...GUEST_OK] };
+  const api = { classifyAuth, linkButtonHidden, signInRedirectUrl,
+    GUEST_OK: [...GUEST_OK] };
   if (typeof window !== 'undefined') window.PolyMindAuth = api;
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = api;

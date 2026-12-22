@@ -11,7 +11,16 @@ const SERVICES = [
   { id: 'kimi', name: 'Kimi K3', ai: true, color: '#7c6cf0', home: 'https://www.kimi.ai/', newChat: 'https://www.kimi.ai/' },
   { id: 'deepseek', name: 'DeepSeek', ai: true, color: '#4d6bfe', home: 'https://chat.deepseek.com/', newChat: 'https://chat.deepseek.com/' },
   { id: 'gemini', name: 'Gemini', ai: true, color: '#4796e3', home: 'https://gemini.google.com/app', newChat: 'https://gemini.google.com/app' },
-  { id: 'copilot', name: 'Copilot', ai: true, color: '#38bdf8', home: 'https://copilot.microsoft.com/', newChat: 'https://copilot.microsoft.com/' },
+  // copilot.microsoft.com dnes přesměrovává na copilot.com.
+  // Nepřihlášenému ukáže marketingovou stránku „Sign into Copilot“
+  // a na mobilu místo Sign in tlačítka jen „Download the app“
+  // (CTA se přepíná podle mobilní detekce stránky, ne podle UA
+  // serveru) – chat tam není. signInUrl je přímý přihlašovací
+  // vstup jako u Azure: status poll na něj nepřihlášený panel
+  // z landing stránky přesměruje a po přihlášení se vrátí chat.
+  { id: 'copilot', name: 'Copilot', ai: true, color: '#38bdf8',
+    home: 'https://copilot.com/', newChat: 'https://copilot.com/',
+    signInUrl: 'https://copilot.com/login?ru=%2F' },
   { id: 'github', name: 'GitHub', ai: false, color: '#f0f6fc', home: 'https://github.com/' },
   // Přímo přihlašovací vstup Azure DevOps: nepřihlášeného pošle na
   // Microsoft login a po přihlášení vrátí na https://dev.azure.com/
@@ -39,7 +48,7 @@ const SERVICE_HOSTS = {
   grok: ['grok.com'], muse: ['muse.ai'], cursor: ['cursor.com', 'cursor.sh'],
   claude: ['claude.ai'], chatgpt: ['chatgpt.com'], kimi: ['kimi.ai', 'kimi.com'],
   deepseek: ['deepseek.com'], gemini: ['gemini.google.com'],
-  copilot: ['copilot.microsoft.com'], github: ['github.com'],
+  copilot: ['copilot.com', 'copilot.microsoft.com'], github: ['github.com'],
   azure: ['dev.azure.com', 'visualstudio.com'],
 };
 function isRememberedUrl(svc, url) {
@@ -166,6 +175,7 @@ const sendBoxes = {};
 // zůstává vidět.
 const authState = {}; // id -> { state, reason }
 const statusPollTimers = {};
+const signInRedirectAt = {}; // id -> čas posledního přesměrování na login
 function applyLinkButtonVisibility(svc) {
   const pane = panes[svc.id];
   if (!pane) return;
@@ -3000,9 +3010,14 @@ function buildStatusScript() {
         labelOf(b).trim()));
     const errorText = /something went wrong|an error occurred|něco se pokazilo|došlo k chybě/i
       .test(bodyText);
+    // Marketingová landing stránka místo chatu (Copilot na mobilu:
+    // „Sign into Copilot“ + „Download the app“, žádný composer).
+    const downloadApp = /download the app|stáhnout aplikaci/i
+      .test(bodyText);
     return JSON.stringify({
       generating, password, emailForm, loginButton, loginUrl,
-      magicLink, composer, account, signOut,
+      magicLink, composer, account, signOut, downloadApp,
+      url: location.href,
       error: errorText && !generating,
     });
   })()`;
@@ -3015,6 +3030,20 @@ async function pollPanelStatus(svc) {
     const data = typeof raw === 'string' ? JSON.parse(raw) : raw;
     const auth = window.PolyMindAuth.classifyAuth(svc.id, data);
     setAuthState(svc, auth.state, auth.reason);
+    // Služba se signInUrl (Copilot): nepřihlášená landing stránka
+    // bez chatu se sama přesměruje na přihlášení, jinak na mobilu
+    // zbývá jen „Download the app“. Jen viditelný panel a s
+    // cooldownem, ať se po odhlášení/zrušení login flow netočí
+    // dokola; po přihlášení login vrátí zpět na chat.
+    const signInUrl = window.PolyMindAuth.signInRedirectUrl(
+      svc, auth, data);
+    if (signInUrl && panes[svc.id] &&
+        !panes[svc.id].classList.contains('hidden') &&
+        Date.now() - (signInRedirectAt[svc.id] || 0) > 5 * 60 * 1000) {
+      signInRedirectAt[svc.id] = Date.now();
+      diag('signin-redirect', { service: svc.id, reason: auth.reason });
+      views[svc.id].loadURL(signInUrl);
+    }
     if (!svc.ai) return; // dev panely: jen přihlášení, ne tečka stavu
     const entry = panelState[svc.id];
     if (data.generating) setPanelState(svc, 'generating');

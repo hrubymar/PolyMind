@@ -465,9 +465,10 @@ test('otevřít odkaz: dialog, tlačítko a Android intent filter', () => {
 test('detekce přihlášení: klasifikace signálů a skrytí tlačítka odkazu', () => {
   const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
   const read = (...parts) => readFileSync(join(root, ...parts), 'utf8');
-  const sandbox = { window: {}, module: { exports: {} } };
+  const sandbox = { window: {}, module: { exports: {} }, URL };
   vm.runInNewContext(read('renderer', 'auth.js'), sandbox);
-  const { classifyAuth, linkButtonHidden } = sandbox.module.exports;
+  const { classifyAuth, linkButtonHidden, signInRedirectUrl } =
+    sandbox.module.exports;
   const state = (id, signals) => classifyAuth(id, signals).state;
 
   // Nepřihlášený: formulář, magic link, guest režim se Sign in.
@@ -497,6 +498,40 @@ test('detekce přihlášení: klasifikace signálů a skrytí tlačítka odkazu'
   assert.equal(state('chatgpt',
     { composer: true, account: true, loginButton: true }), 'unknown');
 
+  // Copilot mobilní landing: „Download the app“ + Microsoft
+  // avatar ME není přihlášený chat; chat s účtem ano.
+  const landing = classifyAuth('copilot',
+    { downloadApp: true, account: true, loginButton: true });
+  assert.equal(landing.state, 'out');
+  assert.equal(landing.reason, 'app-download-landing');
+  assert.equal(state('copilot',
+    { composer: true, account: true, downloadApp: true }), 'in');
+
+  // Přesměrování na přímý login vstup: jen nepřihlášená landing
+  // stránka v kořeni domény, ne chat/konverzace/login stránka.
+  const copilot = { id: 'copilot', home: 'https://copilot.com/',
+    signInUrl: 'https://copilot.com/login?ru=%2F' };
+  const out = { state: 'out', reason: 'app-download-landing' };
+  assert.equal(signInRedirectUrl(copilot, out,
+    { downloadApp: true, url: 'https://copilot.com/' }),
+    'https://copilot.com/login?ru=%2F');
+  assert.equal(signInRedirectUrl(copilot, out,
+    { url: 'https://copilot.microsoft.com/' }), null,
+    'jiná doména než home/signIn se nepřesměrovává');
+  assert.equal(signInRedirectUrl(copilot, { state: 'in' },
+    { composer: true, url: 'https://copilot.com/' }), null);
+  assert.equal(signInRedirectUrl(copilot, out,
+    { composer: true, url: 'https://copilot.com/' }), null,
+    'guest chat s composerem se na login nenutí');
+  assert.equal(signInRedirectUrl(copilot, out,
+    { url: 'https://copilot.com/login?ru=%2F' }), null,
+    'z login stránky se znovu nepřesměrovává');
+  assert.equal(signInRedirectUrl(copilot, out,
+    { url: 'https://copilot.com/chats/abc' }), null);
+  assert.equal(signInRedirectUrl({ id: 'claude' }, out,
+    { url: 'https://claude.ai/' }), null,
+    'služba bez signInUrl se nepřesměrovává');
+
   // UI pravidlo: skrýt jen při jistém přihlášení.
   assert.equal(linkButtonHidden('in'), true);
   assert.equal(linkButtonHidden('out'), false);
@@ -511,6 +546,15 @@ test('detekce přihlášení: klasifikace signálů a skrytí tlačítka odkazu'
   assert.match(renderer, /PolyMindAuth[.]classifyAuth/);
   assert.match(renderer, /linkButtonHidden/);
   assert.match(renderer, /diag[(]'auth-state'/);
+  // Copilot: nová doména, přímý login vstup a přesměrování
+  // z landing stránky (jinak na mobilu jen „Download the app“).
+  assert.match(renderer, /home: 'https:\/\/copilot\.com\/'/);
+  assert.match(renderer,
+    /signInUrl: 'https:\/\/copilot\.com\/login\?ru=%2F'/);
+  assert.match(renderer, /copilot: \['copilot\.com', 'copilot\.microsoft\.com'\]/);
+  assert.match(renderer, /signInRedirectUrl/);
+  assert.match(renderer, /diag[(]'signin-redirect'/);
+  assert.match(renderer, /downloadApp/);
   assert.ok(read('renderer', 'styles.css')
     .includes('.pane-head button[hidden]'));
 });
