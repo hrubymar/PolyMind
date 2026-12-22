@@ -197,6 +197,11 @@
 
   const adapters = new Map(); // id -> adapter
   let activeId = null;
+  // Panel, který jsme naposledy poslali nativně dopředu. Při změně
+  // aktivního panelu front volání vynutíme i tehdy, když se bounds
+  // klíč nezměnil (z-order mohl mezitím rozhodit třeba popup
+  // vytvořený panelem na pozadí).
+  let lastFrontId = null;
 
   function dispatch(adapter, type, url) {
     const event = new Event(type);
@@ -439,19 +444,48 @@
     }
     const overlay = overlayOpen();
     if (activeAdapter && !overlay) activeId = activeAdapter.svc.id;
-    for (const adapter of adapters.values()) {
-      if (overlay || !activeRect) {
+    if (overlay || !activeRect) {
+      // Po zavření overlaye se aktivní panel musí znovu poslat
+      // dopředu, i kdyby se jeho bounds mezitím nezměnily.
+      lastFrontId = null;
+      for (const adapter of adapters.values()) {
         if (adapter.created) {
           setBounds(adapter, activeRect || { x: 0, y: 0, width: 0, height: 0 },
             false, false);
         }
-        continue;
       }
+      return;
+    }
+    if (activeAdapter.svc.id !== lastFrontId) {
+      // Přepnutí panelu (vč. dev → AI): front volání aktivního
+      // panelu i pozadí předchozího vynutit, cache bounds klíče
+      // nesmí přepnutí spolknout. Jinak po zobrazení GitHub/Azure
+      // zůstával dev panel nativně nahoře a AI se nedostala
+      // do popředí, i když v HTML už byla aktivní.
+      activeAdapter.lastBoundsKey = '';
+      const previous = adapters.get(lastFrontId);
+      if (previous) previous.lastBoundsKey = '';
+      try {
+        window.desktop?.log('panel-front',
+          { id: activeAdapter.svc.id, previous: lastFrontId });
+      } catch { /* log není kritický */ }
+    }
+    // Pořadí volání je součást opravy: nejdřív všechny panely na
+    // pozadí (front=false), aktivní panel úplně poslední
+    // (front=true). Dřív se iterovalo v pořadí vytvoření, takže
+    // později vytvořený dev panel dostal své setBounds až po AI
+    // panelu a jeho popup (přihlášení GitHub/Azure) se v nativní
+    // vrstvě bezpodmínečně vytáhl dopředu přes čerstvě aktivní AI.
+    const ordered = [...adapters.values()]
+      .filter((adapter) => adapter !== activeAdapter);
+    ordered.push(activeAdapter);
+    for (const adapter of ordered) {
       if (adapter === activeAdapter) {
         if (!adapter.created) {
           adapter.ensureCreated().catch(() => {});
         } else {
           setBounds(adapter, activeRect, true, true);
+          lastFrontId = adapter.svc.id;
         }
       } else if (adapter.created) {
         // Pozadí: stejná velikost pod aktivním panelem, ať stránka

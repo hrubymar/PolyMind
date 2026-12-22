@@ -47,6 +47,10 @@ function makeWorld({ withBridge = true, platform = 'android',
       this.hidden = false;
       this.offsetParent = {};
       this.listeners = {};
+      // Test přepínání panelů si rect/offsetParent přepisuje podle
+      // toho, který panel je zrovna zobrazený (skrytý panel má
+      // v prohlížeči rect 0 a offsetParent null).
+      this.rect = { x: 0, y: 100, width: 390, height: 600 };
     }
     appendChild(child) { this.children.push(child); return child; }
     append(...children) { this.children.push(...children); }
@@ -59,7 +63,7 @@ function makeWorld({ withBridge = true, platform = 'android',
       return true;
     }
     getBoundingClientRect() {
-      return { x: 0, y: 100, width: 390, height: 600 };
+      return this.rect;
     }
     focus() {}
     blur() {}
@@ -281,4 +285,94 @@ test('UA bez WebView otisku: iOS desktop i mobilní web je Safari', async () => 
       assert.match(ua, /Mobile\/15E148 Safari\/604\.1/);
     }
   }
+});
+
+test('přepínání panelů vč. dev: aktivní panel jde dopředu jako poslední', async () => {
+  // Regrese 2026-12-22: po zobrazení dev tabu (GitHub/Azure) se
+  // po kliku na AI AI panel nedostal do popředí a zůstal jen dev
+  // tab. syncBounds iterovalo v pořadí vytvoření, takže později
+  // vytvořený dev panel dostal setBounds až po AI panelu a jeho
+  // popup se v nativní vrstvě vytáhl dopředu přes aktivní AI.
+  const { window, calls, elements } = makeWorld();
+  const views = {};
+  for (const [id, name] of [['grok', 'Grok'], ['github', 'GitHub'],
+                            ['azure', 'Azure DevOps'], ['claude', 'Claude']]) {
+    views[id] = window.PolyMindMobile.createView(
+      { id, name }, `https://${id}.example/`);
+    await views[id].executeJavaScript('1'); // panel vytvořený
+  }
+  const showOnly = (activeId) => {
+    for (const [id, view] of Object.entries(views)) {
+      const active = id === activeId;
+      // Dev panel nemá patičku Pokračuj, je o ni vyšší než AI.
+      view.rect = active
+        ? { x: 0, y: 100, width: 390, height: id === 'github' || id === 'azure' ? 645 : 600 }
+        : { x: 0, y: 0, width: 0, height: 0 };
+      view.offsetParent = active ? {} : null;
+    }
+    calls.length = 0;
+    window.PolyMindMobile.syncBounds();
+    return calls.filter(([name]) => name === 'setBounds')
+      .map(([, args]) => args);
+  };
+  const assertFrontLast = (bounds, activeId) => {
+    assert.ok(bounds.length > 0, `setBounds volání pro ${activeId}`);
+    const last = bounds.at(-1);
+    assert.equal(last.id, activeId,
+      `poslední setBounds musí být aktivní panel ${activeId}`);
+    assert.equal(last.visible, true);
+    assert.equal(last.front, true, `${activeId} musí jít dopředu`);
+    for (const args of bounds.slice(0, -1)) {
+      assert.equal(args.front, false,
+        `${args.id} na pozadí nesmí jít dopředu`);
+    }
+  };
+
+  // Při vytvoření panelů výše už syncBounds poslalo dopředu první
+  // panel (grok), proto začínáme přepnutím na jinou AI.
+  assertFrontLast(showOnly('claude'), 'claude');   // AI -> AI
+  assertFrontLast(showOnly('github'), 'github');   // AI -> GitHub
+  assertFrontLast(showOnly('grok'), 'grok');       // GitHub -> AI (regrese)
+  assertFrontLast(showOnly('azure'), 'azure');     // AI -> Azure
+  assertFrontLast(showOnly('claude'), 'claude');   // Azure -> jiná AI
+  assertFrontLast(showOnly('github'), 'github');   // AI -> GitHub
+  assertFrontLast(showOnly('azure'), 'azure');     // GitHub -> Azure
+  assertFrontLast(showOnly('grok'), 'grok');       // Azure -> AI
+
+  // Overlay nad dev panelem: composer i nastavení panely schovají
+  // a po zavření se vrátí správný (dev) panel dopředu.
+  assertFrontLast(showOnly('github'), 'github');
+  for (const overlayId of ['polymind-column', 'settings-backdrop']) {
+    elements[overlayId].hidden = false;
+    calls.length = 0;
+    window.PolyMindMobile.syncBounds();
+    const hidden = calls.filter(([name]) => name === 'setBounds')
+      .map(([, args]) => args);
+    assert.ok(hidden.length > 0, `overlay ${overlayId} schová panely`);
+    for (const args of hidden) {
+      assert.equal(args.visible, false, `${args.id} pod overlayem skrytý`);
+      assert.equal(args.front, false);
+    }
+    elements[overlayId].hidden = true;
+    assertFrontLast(showOnly('github'), 'github');
+  }
+  // A z dev panelu po overlayi zpět na AI.
+  assertFrontLast(showOnly('claude'), 'claude');
+});
+
+test('nativní pluginy: popup pozadí panelu nejde dopředu', () => {
+  // JS pořadí volání nestačí, kdyby nativní strana popup pozadí
+  // panelu dál tahala dopředu (původní příčina regrese výše).
+  const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
+  const java = readFileSync(join(root, 'mobile', 'native', 'android',
+    'PolyMindWebViewsPlugin.java'), 'utf8');
+  const swift = readFileSync(join(root, 'mobile', 'native', 'ios',
+    'PolyMindWebViewsPlugin.swift'), 'utf8');
+  assert.doesNotMatch(java, /if \(visible\) popup\.bringToFront\(\)/);
+  assert.match(java, /front \? Z_FRONT_POPUP : Z_BACKGROUND_POPUP/);
+  assert.match(java, /id\.equals\(frontId\)/);
+  assert.doesNotMatch(swift,
+    /if visible \{\s*\n\s*popup\.superview\?\.bringSubviewToFront\(popup\)/);
+  assert.match(swift, /front\s*\n?\s*\? self\.zFrontPopup : self\.zBackgroundPopup/);
+  assert.match(swift, /panelId == frontId/);
 });

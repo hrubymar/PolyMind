@@ -88,6 +88,18 @@ public class PolyMindWebViewsPlugin extends Plugin {
 
     private final Map<String, WebView> views = new HashMap<>();
     private final Map<String, WebView> popups = new HashMap<>();
+    // Panel, který má být nativně v popředí (poslední setBounds
+    // s front=true). Popup smí dopředu jen tehdy, když patří
+    // tomuhle panelu – jinak po přepnutí z dev panelu na AI
+    // zůstával popup GitHub/Azure nad aktivní AI.
+    private String frontId;
+    // Explicitní Z místo spoléhání na pořadí dětí: pozadí panel
+    // 1, jeho popup 2, aktivní panel 10, jeho popup 11. HTML UI
+    // Capacitoru má Z 0, panely tedy vždy leží nad ním.
+    private static final float Z_BACKGROUND = 1f;
+    private static final float Z_BACKGROUND_POPUP = 2f;
+    private static final float Z_FRONT = 10f;
+    private static final float Z_FRONT_POPUP = 11f;
     private final Map<String, PluginCall> pendingEvals = new HashMap<>();
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private ValueCallback<Uri[]> fileChooserCallback;
@@ -290,6 +302,10 @@ public class PolyMindWebViewsPlugin extends Plugin {
         });
         view.setBackgroundColor(0xFF0B0E17);
         view.setLayerType(View.LAYER_TYPE_HARDWARE, null);
+        // Z-order řeší translationZ v setBounds; bez outline
+        // provideru z toho nevzniká stín kolem panelu.
+        view.setOutlineProvider(null);
+        view.setTranslationZ(popup ? Z_BACKGROUND_POPUP : Z_BACKGROUND);
         return view;
     }
 
@@ -644,7 +660,15 @@ public class PolyMindWebViewsPlugin extends Plugin {
                 params.topMargin = panelParams.topMargin;
             }
             content.addView(child, params);
-            child.bringToFront();
+            // Dopředu jen popup aktivního panelu; popup panelu na
+            // pozadí (např. dev panel po přepnutí na AI) musí
+            // zůstat pod aktivním panelem.
+            if (id.equals(frontId)) {
+                child.setTranslationZ(Z_FRONT_POPUP);
+                child.bringToFront();
+            } else {
+                child.setTranslationZ(Z_BACKGROUND_POPUP);
+            }
             WebView previous = popups.put(id, child);
             if (previous != null && previous != child) {
                 ViewGroup parent = (ViewGroup) previous.getParent();
@@ -669,7 +693,14 @@ public class PolyMindWebViewsPlugin extends Plugin {
             nativeLog("panel-popup-close", id);
             WebView panel = views.get(id);
             if (panel != null) {
-                panel.bringToFront();
+                // Zavření popupu panelu na pozadí nesmí ten panel
+                // vytáhnout přes aktivní panel.
+                if (id.equals(frontId)) {
+                    panel.setTranslationZ(Z_FRONT);
+                    panel.bringToFront();
+                } else {
+                    panel.setTranslationZ(Z_BACKGROUND);
+                }
                 emitNavigation(id, "finish", panel.getUrl());
             }
         }
@@ -817,6 +848,18 @@ public class PolyMindWebViewsPlugin extends Plugin {
                 params.topMargin = Math.round((float) y * density);
                 view.setLayoutParams(params);
                 view.setVisibility(visible ? View.VISIBLE : View.GONE);
+                // Z-order explicitně, ne jen pořadím dětí: aktivní
+                // panel (front) vždy nad panely na pozadí i jejich
+                // popupy. Dřív se popup pozadí panelu při každém
+                // setBounds bezpodmínečně vytáhl dopředu, takže po
+                // přepnutí z GitHub/Azure na AI zůstával dev tab
+                // (jeho přihlašovací popup) nad aktivní AI.
+                if (visible && front) {
+                    frontId = id;
+                } else if (id != null && id.equals(frontId)) {
+                    frontId = null;
+                }
+                view.setTranslationZ(front ? Z_FRONT : Z_BACKGROUND);
                 WebView popup = popups.get(id);
                 if (popup != null) {
                     FrameLayout.LayoutParams popupParams =
@@ -826,7 +869,8 @@ public class PolyMindWebViewsPlugin extends Plugin {
                     popupParams.topMargin = params.topMargin;
                     popup.setLayoutParams(popupParams);
                     popup.setVisibility(visible ? View.VISIBLE : View.GONE);
-                    if (visible) popup.bringToFront();
+                    popup.setTranslationZ(
+                            front ? Z_FRONT_POPUP : Z_BACKGROUND_POPUP);
                 }
                 if (visible) {
                     // WebView načtený skrytý se někdy po zobrazení
@@ -835,7 +879,10 @@ public class PolyMindWebViewsPlugin extends Plugin {
                     view.onResume();
                     view.requestLayout();
                     view.invalidate();
-                    if (front) view.bringToFront();
+                    if (front) {
+                        view.bringToFront();
+                        if (popup != null) popup.bringToFront();
+                    }
                 }
             }
             call.resolve();

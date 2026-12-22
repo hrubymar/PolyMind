@@ -33,6 +33,18 @@ public class PolyMindWebViewsPlugin: CAPPlugin, CAPBridgedPlugin {
 
     private var views: [String: WKWebView] = [:]
     private var popups: [String: WKWebView] = [:]
+    // Panel, který má být nativně v popředí (poslední setBounds
+    // s front=true). Popup smí dopředu jen tehdy, když patří
+    // tomuhle panelu – jinak po přepnutí z dev panelu na AI
+    // zůstával popup GitHub/Azure nad aktivní AI.
+    private var frontId: String?
+    // Explicitní zPosition místo spoléhání na pořadí subviews:
+    // pozadí panel 1, jeho popup 2, aktivní panel 10, jeho
+    // popup 11. HTML UI Capacitoru má zPosition 0.
+    private let zBackground: CGFloat = 1
+    private let zBackgroundPopup: CGFloat = 2
+    private let zFront: CGFloat = 10
+    private let zFrontPopup: CGFloat = 11
     private var urlObservations: [String: NSKeyValueObservation] = [:]
     private var pendingEvals: [String: CAPPluginCall] = [:]
     private let evalTimeout: TimeInterval = 45
@@ -79,6 +91,7 @@ public class PolyMindWebViewsPlugin: CAPPlugin, CAPBridgedPlugin {
             view.uiDelegate = self
             view.allowsBackForwardNavigationGestures = true
             view.isHidden = true
+            view.layer.zPosition = self.zBackground
             view.backgroundColor = UIColor(red: 0.04, green: 0.05, blue: 0.09, alpha: 1)
             if let userAgent, !userAgent.isEmpty {
                 view.customUserAgent = userAgent
@@ -111,9 +124,21 @@ public class PolyMindWebViewsPlugin: CAPPlugin, CAPBridgedPlugin {
         let visible = call.getBool("visible") ?? false
         let front = call.getBool("front") ?? false
         DispatchQueue.main.async {
+            // Z-order explicitně přes zPosition: aktivní panel
+            // (front) vždy nad panely na pozadí i jejich popupy.
+            // Dřív se popup pozadí panelu při každém setBounds
+            // bezpodmínečně vytáhl dopředu, takže po přepnutí
+            // z GitHub/Azure na AI zůstával dev tab (jeho
+            // přihlašovací popup) nad aktivní AI.
+            if visible && front {
+                self.frontId = id
+            } else if self.frontId == id {
+                self.frontId = nil
+            }
             if let view = self.views[id] {
                 view.frame = CGRect(x: x, y: y, width: width, height: height)
                 view.isHidden = !visible
+                view.layer.zPosition = front ? self.zFront : self.zBackground
                 if visible && front {
                     view.superview?.bringSubviewToFront(view)
                 }
@@ -121,7 +146,9 @@ public class PolyMindWebViewsPlugin: CAPPlugin, CAPBridgedPlugin {
             if let popup = self.popups[id] {
                 popup.frame = CGRect(x: x, y: y, width: width, height: height)
                 popup.isHidden = !visible
-                if visible {
+                popup.layer.zPosition = front
+                    ? self.zFrontPopup : self.zBackgroundPopup
+                if visible && front {
                     popup.superview?.bringSubviewToFront(popup)
                 }
             }
@@ -450,7 +477,15 @@ extension PolyMindWebViewsPlugin: WKUIDelegate {
         }
         popups[panelId] = child
         webView.superview?.addSubview(child)
-        child.superview?.bringSubviewToFront(child)
+        // Dopředu jen popup aktivního panelu; popup panelu na
+        // pozadí (např. dev panel po přepnutí na AI) musí zůstat
+        // pod aktivním panelem.
+        if panelId == frontId {
+            child.layer.zPosition = zFrontPopup
+            child.superview?.bringSubviewToFront(child)
+        } else {
+            child.layer.zPosition = zBackgroundPopup
+        }
         return child
     }
 
@@ -460,7 +495,14 @@ extension PolyMindWebViewsPlugin: WKUIDelegate {
         webView.removeFromSuperview()
         popups.removeValue(forKey: panelId)
         if let panel = views[panelId] {
-            panel.superview?.bringSubviewToFront(panel)
+            // Zavření popupu panelu na pozadí nesmí ten panel
+            // vytáhnout přes aktivní panel.
+            if panelId == frontId {
+                panel.layer.zPosition = zFront
+                panel.superview?.bringSubviewToFront(panel)
+            } else {
+                panel.layer.zPosition = zBackground
+            }
             emitNavigation(id: panelId, type: "finish",
                            url: panel.url?.absoluteString)
         }
