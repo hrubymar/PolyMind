@@ -2570,9 +2570,17 @@ const updateStatusEl = document.getElementById('update-status');
 let updateState = null;
 let updateDismissedFor = null;
 
-window.desktop?.getVersion().then((v) => {
+// Verze zapéčená v buildu (version.js) se ukáže hned a vždy –
+// i když Electron/Capacitor bridge neodpoví. Bridge ji pak jen
+// potvrdí/přepíše skutečnou verzí nainstalovaného balíčku.
+function showAppVersion(v) {
+  if (!v) return;
   document.getElementById('app-version').textContent = v;
-}).catch(() => {});
+  const badge = document.getElementById('toolbar-version');
+  if (badge) badge.textContent = `v${v}`;
+}
+showAppVersion(window.PolyMindVersion);
+window.desktop?.getVersion().then(showAppVersion).catch(() => {});
 
 function formatUpdateMessage(status) {
   const key = {
@@ -2645,6 +2653,18 @@ async function runUpdateAction() {
 }
 updateAction.addEventListener('click', runUpdateAction);
 updateInstallBtn.addEventListener('click', runUpdateAction);
+
+// Mobil nemá main proces, který by aktualizace hlídal jako desktop,
+// proto se nová verze kontroluje sama po startu a pak každých 6 hodin;
+// banner se ukáže stejně jako na desktopu.
+if (IS_MOBILE) {
+  const autoCheck = async () => {
+    const status = await window.desktop?.checkForUpdates();
+    if (status && status.phase === 'available') renderUpdate(status);
+  };
+  setTimeout(autoCheck, 3000);
+  setInterval(autoCheck, 6 * 60 * 60 * 1000);
+}
 
 updateDismiss.addEventListener('click', () => {
   updateDismissedFor = updateState?.latest || null;

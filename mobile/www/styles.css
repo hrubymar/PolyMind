@@ -758,6 +758,12 @@ body.mobile .mobile-webview {
   color: #6b7288;
   font-size: 15px;
   outline: none;
+  /* Chyba bridge/pluginu se ukazuje přímo v panelu místo bílé plochy. */
+  padding: 24px;
+  box-sizing: border-box;
+  text-align: center;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
 }
 body.mobile .pane-foot {
   padding: 6px 10px calc(6px + env(safe-area-inset-bottom));
@@ -882,3 +888,98 @@ body.mobile #history-panel {
   overflow: visible;
 }
 body.mobile #composer-wrap { overflow: visible; }
+
+/* --- Mobil fullscreen (1.5.1): jeden řádek pilulek, bez navigačních
+   tlačítek panelu, panel přes celou plochu. Platí přes body.mobile
+   i přes šířku okna, aby layout držel, i kdyby detekce mobilu
+   v mobile.js z jakéhokoli důvodu neprošla. Systémové lišty
+   schovává SystemBars (capacitor.config + mobile.js). --- */
+body.mobile .pane-head button[data-act] { display: none; }
+body.mobile .pane-head { padding: 4px 10px; }
+body.mobile .pane-foot {
+  padding: 4px 10px calc(4px + env(safe-area-inset-bottom));
+}
+body.mobile .continue-btn { padding: 7px 16px; font-size: 13px; }
+
+@media (max-width: 760px) {
+  html, body { height: 100dvh; }
+  #toolbar {
+    flex-wrap: nowrap;
+    gap: 6px;
+    padding: calc(6px + env(safe-area-inset-top)) 8px 6px;
+  }
+  .brand { margin: 0; }
+  .brand-name, .hint, #kofi-button, #toolbar .spacer { display: none; }
+  .orb { width: 28px; height: 28px; }
+  #show-toggles {
+    flex: 1;
+    min-width: 0;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+    padding: 2px;
+  }
+  #show-toggles::-webkit-scrollbar { display: none; }
+  #show-toggles .toggle { flex: none; padding: 8px 12px 8px 10px; }
+  .toggle-separator { margin: 0 2px; }
+  #toolbar .icon-button { width: 40px; height: 40px; flex: none; }
+  .pane-head { padding: 4px 10px; }
+  .pane-head button[data-act] { display: none; }
+  .pane-foot { padding: 4px 10px calc(4px + env(safe-area-inset-bottom)); }
+  .continue-btn { padding: 7px 16px; font-size: 13px; }
+}
+
+@media (max-width: 760px) {
+  /* Composer jako celoobrazovkový overlay i bez body.mobile:
+     historie nad zadáváním, ne vedle sebe. */
+  #workspace { position: relative; }
+  #polymind-column {
+    position: absolute;
+    inset: 0;
+    width: 100% !important;
+    max-width: none;
+    z-index: 30;
+    border-right: 0;
+  }
+  #column-divider { display: none; }
+  #polymind-body {
+    flex-direction: column;
+    overflow-y: auto;
+    padding-bottom: calc(14px + env(safe-area-inset-bottom));
+  }
+  #history-panel {
+    flex: none;
+    min-width: 0;
+    border-right: 0;
+    border-bottom: 1px solid #232838;
+    overflow: visible;
+  }
+  #composer-wrap { flex: none; overflow: visible; }
+  #settings, #arbiter-results {
+    width: 100vw;
+    height: 100dvh;
+    border-radius: 0;
+    border: 0;
+  }
+  #settings-body { flex-direction: column; }
+  #settings-nav {
+    width: auto;
+    flex-direction: row;
+    overflow-x: auto;
+    border-right: 0;
+    border-bottom: 1px solid #232838;
+  }
+  #settings-nav button { flex: none; }
+}
+
+/* Verze aplikace v toolbaru (na mobilu je název schovaný, verze ne). */
+.toolbar-version {
+  flex: none;
+  font-size: 11px;
+  font-weight: 650;
+  color: #8b93a5;
+  white-space: nowrap;
+}
+@media (max-width: 760px) {
+  .toolbar-version { font-size: 10.5px; margin-left: -2px; }
+}

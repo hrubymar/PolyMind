@@ -16,22 +16,129 @@
 // odpovědí funguje i pro AI, která zrovna není vidět. Panely se
 // vytvářejí líně až při prvním zobrazení nebo odeslání.
 (() => {
+  const bakedVersion = window.PolyMindVersion || '';
   const cap = window.Capacitor;
-  const nativePlatform = cap && (
-    (typeof cap.isNativePlatform === 'function' && cap.isNativePlatform()) ||
-    (typeof cap.getPlatform === 'function' &&
-      ['android', 'ios'].includes(cap.getPlatform())));
-  if (!nativePlatform) return;
-
-  const plugin = cap.registerPlugin('PolyMindWebViews');
-  const platform = typeof cap.getPlatform === 'function'
-    ? cap.getPlatform() : 'android';
+  // Nativní prostředí poznáme i bez window.Capacitor: Android WebView
+  // má window.androidBridge, iOS window.webkit.messageHandlers.bridge.
+  // Kdyby injektovaný bridge skript selhal, aplikace se nesmí tiše
+  // tvářit jako desktop (bílé <webview> panely, verze „…“), ale musí
+  // chybu ukázat přímo v panelu.
+  const bridgePlatform = window.androidBridge ? 'android'
+    : (window.webkit?.messageHandlers?.bridge ? 'ios' : null);
+  let capPlatform = null;
+  try {
+    if (cap && typeof cap.getPlatform === 'function') {
+      capPlatform = cap.getPlatform();
+    } else if (cap && typeof cap.isNativePlatform === 'function' &&
+        cap.isNativePlatform()) {
+      capPlatform = 'android';
+    }
+  } catch { /* poškozený bridge; rozhodne bridgePlatform */ }
+  const platform = bridgePlatform ||
+    (['android', 'ios'].includes(capPlatform) ? capPlatform : null);
+  if (!platform) return; // desktop (Electron)
   document.body.classList.add('mobile');
+
+  // POZOR: window.Capacitor.registerPlugin() definuje až JS bundle
+  // @capacitor/core, který tahle aplikace nenačítá (žádný bundler).
+  // Injektovaný nativní bridge (native-bridge.js) nabízí jen legacy
+  // API: Capacitor.Plugins.<jméno>.<metoda>(options),
+  // Capacitor.nativePromise(jméno, metoda, options) a
+  // Capacitor.addListener(jméno, událost, handler). Volání
+  // registerPlugin tu dřív házelo TypeError, celá mobilní vrstva
+  // spadla a renderer běžel jako desktop – proto bílé panely
+  // a chybějící verze na Androidu i iOS od 1.4.0.
+  function makePlugin(name) {
+    if (cap && typeof cap.registerPlugin === 'function') {
+      try { return cap.registerPlugin(name); } catch { /* legacy níže */ }
+    }
+    const legacy = cap?.Plugins?.[name];
+    const unavailable = (what) => new Error(
+      `Capacitor bridge/plugin ${name}.${what} není k dispozici ` +
+      `(window.Capacitor ${cap ? 'existuje, ale bez plugin API' : 'chybí úplně'}, ` +
+      `platforma ${platform})`);
+    return new Proxy({}, {
+      get: (_target, prop) => {
+        if (typeof prop !== 'string') return undefined;
+        if (prop === 'addListener') {
+          return (eventName, handler) => {
+            try {
+              if (legacy && typeof legacy.addListener === 'function') {
+                // Legacy addListener vrací {remove}, ne Promise.
+                return Promise.resolve(legacy.addListener(eventName, handler));
+              }
+              if (cap && typeof cap.addListener === 'function') {
+                return Promise.resolve(cap.addListener(name, eventName, handler));
+              }
+            } catch (err) { return Promise.reject(err); }
+            return Promise.reject(unavailable(`addListener(${eventName})`));
+          };
+        }
+        return (options) => {
+          try {
+            if (cap && typeof cap.nativePromise === 'function') {
+              return cap.nativePromise(name, prop, options || {});
+            }
+            if (legacy && typeof legacy[prop] === 'function') {
+              return Promise.resolve(legacy[prop](options || {}));
+            }
+          } catch (err) { return Promise.reject(err); }
+          return Promise.reject(unavailable(prop));
+        };
+      },
+    });
+  }
+  const plugin = makePlugin('PolyMindWebViews');
+
+  // Samodiagnostika: když bridge/plugin neodpovídá, chyba je vidět
+  // v panelu i v logu, ne jako bílá plocha a „Verze …“.
+  const pluginHeaderKnown = Array.isArray(cap?.PluginHeaders)
+    ? cap.PluginHeaders.some((h) => h && h.name === 'PolyMindWebViews')
+    : null;
+  const bridgeUsable = !!(cap &&
+    (typeof cap.nativePromise === 'function' ||
+     typeof cap.registerPlugin === 'function' ||
+     cap.Plugins?.PolyMindWebViews));
+  const bridgeError = !bridgeUsable
+    ? `Capacitor bridge se nenačetl (platforma ${platform}, ` +
+      `window.Capacitor ${cap ? 'existuje bez plugin API' : 'chybí úplně'}). ` +
+      'Panely nelze vytvořit. Pošli prosím screenshot a log ' +
+      'z Nastavení → Obecné → Diagnostika.'
+    : (pluginHeaderKnown === false
+      ? 'Nativní plugin PolyMindWebViews není v aplikaci registrovaný ' +
+        '(chybí v Capacitor.PluginHeaders). Panely nelze vytvořit. ' +
+        'Pošli prosím screenshot a log z Nastavení → Obecné → Diagnostika.'
+      : null);
+  window.PolyMindMobileError = bridgeError;
+  plugin.log({
+    event: 'mobile-bridge',
+    data: JSON.stringify({
+      platform,
+      version: bakedVersion,
+      hasCapacitor: !!cap,
+      hasRegisterPlugin: typeof cap?.registerPlugin === 'function',
+      hasNativePromise: typeof cap?.nativePromise === 'function',
+      hasLegacyPlugin: !!cap?.Plugins?.PolyMindWebViews,
+      pluginHeaderKnown,
+      bridgeError,
+    }),
+    level: bridgeError ? 'error' : 'info',
+  }).catch(() => {});
+
+  // Plugin volání nesmí viset navždy: po timeoutu viditelná chyba.
+  const withTimeout = (promise, ms, label) => Promise.race([
+    promise,
+    new Promise((_, reject) => {
+      const timer = setTimeout(() => reject(new Error(
+        `${label}: nativní plugin neodpověděl do ${Math.round(ms / 1000)} s`)), ms);
+      if (timer && typeof timer.unref === 'function') timer.unref();
+    }),
+  ]);
 
   // Celá plocha: systémové lišty (stavová i navigační tlačítka)
   // schovat; gesto/swipe od okraje je dočasně ukáže. Po návratu
   // do aplikace nebo zavření klávesnice je schovat znovu.
-  const systemBars = cap.registerPlugin('SystemBars');
+  const systemBars = makePlugin('SystemBars');
   const hideSystemBars = () => {
     try { systemBars.hide().catch(() => {}); } catch { /* starší build */ }
   };
@@ -101,7 +208,9 @@
     el.className = 'mobile-webview';
     el.id = `view-${svc.id}`;
     el.tabIndex = -1;
-    el.textContent = svc.name;
+    // Placeholder je vidět, dokud nativní WebView panel nezakryje;
+    // při chybě bridge/pluginu v něm zůstane důvod, ne bílá plocha.
+    el.textContent = bridgeError ? `${svc.name}\n${bridgeError}` : svc.name;
 
     const adapter = {
       svc,
@@ -109,33 +218,50 @@
       currentUrl: initialUrl,
       created: false,
       createPromise: null,
+      nextCreateRetryAt: 0,
       canGoBackState: false,
       canGoForwardState: false,
       lastBoundsKey: '',
     };
     adapters.set(svc.id, adapter);
 
-    const ensureCreated = () => {
+    const ensureCreated = (force = false) => {
       if (adapter.created) return Promise.resolve();
       if (!adapter.createPromise) {
-        adapter.createPromise = plugin.create({
+        if (!force && Date.now() < adapter.nextCreateRetryAt) {
+          return Promise.reject(new Error(
+            bridgeError || `${svc.name}: vytvoření panelu se nezdařilo`));
+        }
+        adapter.createPromise = withTimeout(plugin.create({
           id: svc.id,
           url: adapter.currentUrl,
           userAgent: userAgent(),
-        }).then(() => {
+        }), 15000, `Vytvoření panelu ${svc.name}`).then(() => {
           adapter.created = true;
+          adapter.nextCreateRetryAt = 0;
           adapter.lastBoundsKey = '';
           syncBounds();
           scheduleProbe(adapter);
         }).catch((err) => {
           adapter.createPromise = null;
-          el.textContent = `${svc.name}: ${err.message || err}`;
+          // Bez cooldownu by syncBounds (každých 250 ms) volal
+          // create pořád dokola; klik na panel zkusí hned znovu.
+          adapter.nextCreateRetryAt = Date.now() + 15000;
+          el.textContent = `${svc.name}: ${err.message || err}\n` +
+            'Klikni pro opakování. Log: Nastavení → Obecné → Diagnostika.';
+          try {
+            window.desktop?.log('panel-create-failed',
+              { id: svc.id, error: String(err.message || err) }, 'error');
+          } catch { /* log není kritický */ }
           throw err;
         });
       }
       return adapter.createPromise;
     };
     adapter.ensureCreated = ensureCreated;
+    el.addEventListener('click', () => {
+      if (!adapter.created) ensureCreated(true).catch(() => {});
+    });
 
     el.isCreated = () => adapter.created;
     el.getURL = () => adapter.currentUrl;
@@ -154,8 +280,10 @@
     el.goBack = () => plugin.goBack({ id: svc.id }).catch(() => {});
     el.goForward = () => plugin.goForward({ id: svc.id }).catch(() => {});
     el.executeJavaScript = async (script) => {
-      await ensureCreated();
-      const result = await plugin.eval({ id: svc.id, script });
+      await ensureCreated(true);
+      const result = await withTimeout(
+        plugin.eval({ id: svc.id, script }), 50000,
+        `Skript v panelu ${svc.name}`);
       // Nativní strana vrací výsledek jako JSON řetězec; skripty
       // rendereru samy vracejí JSON řetězec, takže po jednom parse
       // dostane renderer přesně to, co by vrátil Electron.
@@ -214,13 +342,13 @@
   function scheduleProbe(adapter, delay = 6000) {
     const timer = setTimeout(async () => {
       try {
-        const result = await plugin.eval({
+        const result = await withTimeout(plugin.eval({
           id: adapter.svc.id,
           script: `JSON.stringify({href: location.href, title: document.title,
             ready: document.readyState,
             text: (document.body?.innerText || '').trim().length,
             w: window.innerWidth, h: window.innerHeight})`,
-        });
+        }), 10000, `Probe panelu ${adapter.svc.name}`);
         let probe = {};
         try { probe = JSON.parse(result.value); } catch { /* ignore */ }
         window.desktop?.log('panel-probe', { id: adapter.svc.id, ...probe });
@@ -354,8 +482,11 @@
   }).catch(() => {});
 
   window.desktop = {
-    getVersion: () => plugin.getVersion()
-      .then((r) => r.version).catch(() => ''),
+    // Verze je zapéčená v buildu (version.js); nativní odpověď ji
+    // jen potvrdí. Když bridge neodpoví, verze nesmí zmizet.
+    getVersion: () => withTimeout(plugin.getVersion(), 5000, 'Verze aplikace')
+      .then((r) => r.version || bakedVersion)
+      .catch(() => bakedVersion),
     notify: (title, body) => {
       plugin.notify({ title, body }).catch(() => {});
     },
@@ -408,7 +539,9 @@
     checkForUpdates: async () => {
       try {
         const [version, response] = await Promise.all([
-          plugin.getVersion().then((r) => r.version),
+          withTimeout(plugin.getVersion(), 5000, 'Verze aplikace')
+            .then((r) => r.version || bakedVersion)
+            .catch(() => bakedVersion),
           fetch('https://api.github.com/repos/hrubymar/PolyMind/releases/latest'),
         ]);
         if (!response.ok) return { phase: 'check-failed' };

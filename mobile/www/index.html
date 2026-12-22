@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self'; script-src 'self'; connect-src 'self' https://api.github.com">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'self' https://api.github.com">
   <title>PolyMind</title>
   <link rel="stylesheet" href="styles.css">
 </head>
@@ -32,6 +32,7 @@
       </svg>
       <span class="brand-name">Poly<span>Mind</span></span>
     </div>
+    <span id="toolbar-version" class="toolbar-version" title="PolyMind"></span>
     <div id="show-toggles" role="group" aria-label="Zobrazené služby"></div>
     <span class="spacer"></span>
     <span class="hint" data-i18n="hint">Ctrl+1 to 9 switches AI panels</span>
@@ -219,6 +220,7 @@
   </div>
 
   <script src="i18n.js"></script>
+  <script src="version.js"></script>
   <script src="mobile.js"></script>
   <script src="renderer.js"></script>
 </body>

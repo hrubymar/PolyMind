@@ -27,6 +27,7 @@ public class PolyMindWebViewsPlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "shareLog", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "openExternal", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "getVersion", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "downloadAndInstall", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "exitApp", returnType: CAPPluginReturnPromise),
     ]
 
@@ -299,6 +300,14 @@ public class PolyMindWebViewsPlugin: CAPPlugin, CAPBridgedPlugin {
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"]
             as? String ?? ""
         call.resolve(["version": version])
+    }
+
+    @objc func downloadAndInstall(_ call: CAPPluginCall) {
+        // IPA se z aplikace nainstalovat nedá; JS vrstva na iOS
+        // místo toho otevře stránku releasu. Metoda tu musí být,
+        // aby seznam metod seděl s Androidem a JS volání nespadlo
+        // na „not implemented“.
+        call.reject("downloadAndInstall is not available on iOS")
     }
 
     @objc func exitApp(_ call: CAPPluginCall) {

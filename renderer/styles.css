@@ -758,6 +758,12 @@ body.mobile .mobile-webview {
   color: #6b7288;
   font-size: 15px;
   outline: none;
+  /* Chyba bridge/pluginu se ukazuje přímo v panelu místo bílé plochy. */
+  padding: 24px;
+  box-sizing: border-box;
+  text-align: center;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
 }
 body.mobile .pane-foot {
   padding: 6px 10px calc(6px + env(safe-area-inset-bottom));

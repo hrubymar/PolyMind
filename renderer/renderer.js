@@ -2570,11 +2570,17 @@ const updateStatusEl = document.getElementById('update-status');
 let updateState = null;
 let updateDismissedFor = null;
 
-window.desktop?.getVersion().then((v) => {
+// Verze zapéčená v buildu (version.js) se ukáže hned a vždy –
+// i když Electron/Capacitor bridge neodpoví. Bridge ji pak jen
+// potvrdí/přepíše skutečnou verzí nainstalovaného balíčku.
+function showAppVersion(v) {
+  if (!v) return;
   document.getElementById('app-version').textContent = v;
   const badge = document.getElementById('toolbar-version');
-  if (badge && v) badge.textContent = `v${v}`;
-}).catch(() => {});
+  if (badge) badge.textContent = `v${v}`;
+}
+showAppVersion(window.PolyMindVersion);
+window.desktop?.getVersion().then(showAppVersion).catch(() => {});
 
 function formatUpdateMessage(status) {
   const key = {

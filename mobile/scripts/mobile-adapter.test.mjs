@@ -1,7 +1,15 @@
 // Mock test mobilního adapteru (renderer/mobile.js) bez telefonu:
-// falešný Capacitor plugin + minimální DOM. Ověří, že se panel tváří
+// falešný Capacitor bridge + minimální DOM. Ověří, že se panel tváří
 // jako Electron webview: líné vytvoření, executeJavaScript vrací
 // totéž co Electron, navigační události, sendInputEvent emulace.
+//
+// DŮLEŽITÉ: mock musí kopírovat skutečný injektovaný bridge
+// (native-bridge.js), ne @capacitor/core bundle. Injektovaný bridge
+// NEMÁ registerPlugin – nabízí jen Plugins.<jméno>, nativePromise
+// a addListener(jméno, událost, handler), přičemž legacy
+// Plugins.<jméno>.addListener vrací {remove}, ne Promise. Mock
+// s registerPlugin tuhle chybu maskoval a mobilní aplikace od 1.4.0
+// na telefonu vůbec nefungovala (bílé panely, chybějící verze).
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -13,27 +21,20 @@ const mobileJs = readFileSync(
   join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'renderer', 'mobile.js'),
   'utf8');
 
-function makeWorld() {
+function makeWorld({ withBridge = true } = {}) {
   const calls = [];
   const listeners = {};
-  const plugin = new Proxy({}, {
-    get: (_target, prop) => {
-      if (prop === 'addListener') {
-        return async (name, handler) => { listeners[name] = handler; };
-      }
-      return async (args) => {
-        calls.push([prop, args]);
-        if (prop === 'eval') {
-          // Nativní strana vrací JSON řetězec výsledku; skript
-          // rendereru sám vrací JSON řetězec.
-          return { value: JSON.stringify(JSON.stringify({ ok: true })) };
-        }
-        if (prop === 'getVersion') return { version: '1.4.0' };
-        if (prop === 'getLogPath') return { path: '/data/polymind.log' };
-        return {};
-      };
-    },
-  });
+  const nativePromise = async (pluginName, method, options) => {
+    calls.push([method, options, pluginName]);
+    if (method === 'eval') {
+      // Nativní strana vrací JSON řetězec výsledku; skript
+      // rendereru sám vrací JSON řetězec.
+      return { value: JSON.stringify(JSON.stringify({ ok: true })) };
+    }
+    if (method === 'getVersion') return { version: '1.4.0' };
+    if (method === 'getLogPath') return { path: '/data/polymind.log' };
+    return {};
+  };
 
   class FakeElement {
     constructor(tag) {
@@ -82,16 +83,39 @@ function makeWorld() {
 
   const storage = new Map();
   const window = {
-    Capacitor: {
-      isNativePlatform: () => true,
-      getPlatform: () => 'android',
-      registerPlugin: (name) => name === 'SystemBars'
-        ? { hide: async () => { calls.push(['systemBarsHide']); } }
-        : plugin,
-    },
+    PolyMindVersion: '9.9.9',
+    // Android WebView má androidBridge vždy, i kdyby injektovaný
+    // bridge skript selhal.
+    androidBridge: { postMessage: () => {} },
     addEventListener: () => {},
     visualViewport: null,
   };
+  if (withBridge) {
+    // Přesně tvar injektovaného native-bridge.js: žádný
+    // registerPlugin, legacy Plugins + nativePromise + addListener.
+    window.Capacitor = {
+      isNativePlatform: () => true,
+      getPlatform: () => 'android',
+      Plugins: {
+        PolyMindWebViews: {
+          addListener: (eventName, handler) => {
+            listeners[eventName] = handler;
+            return { remove: async () => {} };
+          },
+        },
+        SystemBars: {},
+      },
+      PluginHeaders: [
+        { name: 'PolyMindWebViews', methods: [{ name: 'create' }] },
+        { name: 'SystemBars', methods: [{ name: 'hide' }] },
+      ],
+      nativePromise,
+      addListener: (pluginName, eventName, handler) => {
+        listeners[eventName] = handler;
+        return { remove: async () => {} };
+      },
+    };
+  }
   window.window = window;
   const context = vm.createContext({
     window,
@@ -169,6 +193,43 @@ test('desktop bridge náhrada: verze a log', async () => {
   window.desktop.notify('Hotovo', 'Všechny AI doběhly');
   window.desktop.log('send-result', { service: 'claude', ok: true });
   assert.ok(calls.some(([name]) => name === 'notify'));
-  const logCall = calls.find(([name]) => name === 'log');
+  const logCall = calls.find(([name, args]) =>
+    name === 'log' && args.event === 'send-result');
   assert.equal(JSON.parse(logCall[1].data).service, 'claude');
+  // Startovní diagnostika bridge se loguje taky.
+  const bridgeLog = calls.find(([name, args]) =>
+    name === 'log' && args.event === 'mobile-bridge');
+  assert.ok(bridgeLog, 'mobile-bridge log existuje');
+  assert.equal(JSON.parse(bridgeLog[1].data).hasRegisterPlugin, false);
+  assert.equal(JSON.parse(bridgeLog[1].data).bridgeError, null);
+});
+
+test('chybějící bridge: viditelná chyba v panelu, verze z buildu', async () => {
+  const { window } = makeWorld({ withBridge: false });
+  // Mobilní vrstva nesmí spadnout ani se tvářit jako desktop.
+  assert.ok(window.PolyMindMobile, 'PolyMindMobile existuje i bez bridge');
+  assert.match(window.PolyMindMobileError, /Capacitor bridge se nenačetl/);
+  const view = window.PolyMindMobile.createView(
+    { id: 'chatgpt', name: 'ChatGPT' }, 'https://chatgpt.com/');
+  assert.match(view.textContent, /ChatGPT/);
+  assert.match(view.textContent, /Capacitor bridge se nenačetl/);
+  await assert.rejects(() => view.executeJavaScript('1'),
+    /není k dispozici|Capacitor bridge/);
+  assert.match(view.textContent, /Klikni pro opakování/);
+  // Verze je zapéčená v buildu, bridge ji nemusí potvrdit.
+  assert.equal(await window.desktop.getVersion(), '9.9.9');
+});
+
+test('zapéčená verze sedí s package.json a načítá se před mobile.js', () => {
+  const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
+  const version = JSON.parse(
+    readFileSync(join(root, 'package.json'), 'utf8')).version;
+  const versionJs = readFileSync(join(root, 'renderer', 'version.js'), 'utf8');
+  assert.ok(versionJs.includes(`window.PolyMindVersion = '${version}'`),
+    `renderer/version.js musí obsahovat verzi ${version} z package.json`);
+  const indexHtml = readFileSync(join(root, 'renderer', 'index.html'), 'utf8');
+  assert.ok(indexHtml.indexOf('version.js') < indexHtml.indexOf('mobile.js'),
+    'version.js se načítá před mobile.js');
+  assert.ok(indexHtml.indexOf('mobile.js') < indexHtml.indexOf('renderer.js'),
+    'mobile.js se načítá před renderer.js');
 });
