@@ -461,3 +461,56 @@ test('otevřít odkaz: dialog, tlačítko a Android intent filter', () => {
   // sync-www musí link.js kopírovat do mobilního buildu.
   assert.match(read('mobile', 'scripts', 'sync-www.mjs'), /'link\.js'/);
 });
+
+test('detekce přihlášení: klasifikace signálů a skrytí tlačítka odkazu', () => {
+  const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
+  const read = (...parts) => readFileSync(join(root, ...parts), 'utf8');
+  const sandbox = { window: {}, module: { exports: {} } };
+  vm.runInNewContext(read('renderer', 'auth.js'), sandbox);
+  const { classifyAuth, linkButtonHidden } = sandbox.module.exports;
+  const state = (id, signals) => classifyAuth(id, signals).state;
+
+  // Nepřihlášený: formulář, magic link, guest režim se Sign in.
+  assert.equal(state('claude', { password: true, loginUrl: true }), 'out');
+  assert.equal(state('cursor', { magicLink: true, loginUrl: true }), 'out',
+    'Cursor „Check your email“');
+  assert.equal(state('cursor', { emailForm: true, loginButton: true }), 'out');
+  assert.equal(state('chatgpt', { composer: true, loginButton: true }), 'out',
+    'ChatGPT guest: composer + Log in');
+  assert.equal(state('github', { loginButton: true }), 'out');
+  assert.equal(state('gemini', { loginUrl: true }), 'out');
+
+  // Přihlášený: účet/avatar, odhlášení v menu, composer u služby
+  // bez guest režimu, GitHub meta user-login (signál account).
+  assert.equal(state('chatgpt', { composer: true, account: true }), 'in');
+  assert.equal(state('copilot', { composer: true, signOut: true }), 'in');
+  assert.equal(state('claude', { composer: true }), 'in');
+  assert.equal(state('cursor', { composer: true }), 'in');
+  assert.equal(state('github', { account: true }), 'in');
+  assert.equal(state('azure', { account: true, signOut: true }), 'in');
+
+  // Neznámý: guest composer bez účtu, prázdná/načítací stránka,
+  // rozporné signály. Tlačítko v těchto stavech zůstává.
+  assert.equal(state('deepseek', { composer: true }), 'unknown');
+  assert.equal(state('grok', { composer: true }), 'unknown');
+  assert.equal(state('claude', {}), 'unknown');
+  assert.equal(state('chatgpt',
+    { composer: true, account: true, loginButton: true }), 'unknown');
+
+  // UI pravidlo: skrýt jen při jistém přihlášení.
+  assert.equal(linkButtonHidden('in'), true);
+  assert.equal(linkButtonHidden('out'), false);
+  assert.equal(linkButtonHidden('unknown'), false);
+
+  // Zapojení: auth.js před renderer.js, sync do mobilu, renderer
+  // klasifikuje a skrývá tlačítko, přechody loguje.
+  const indexHtml = read('renderer', 'index.html');
+  assert.ok(indexHtml.indexOf('auth.js') < indexHtml.indexOf('renderer.js'));
+  assert.match(read('mobile', 'scripts', 'sync-www.mjs'), /'auth[.]js'/);
+  const renderer = read('renderer', 'renderer.js');
+  assert.match(renderer, /PolyMindAuth[.]classifyAuth/);
+  assert.match(renderer, /linkButtonHidden/);
+  assert.match(renderer, /diag[(]'auth-state'/);
+  assert.ok(read('renderer', 'styles.css')
+    .includes('.pane-head button[hidden]'));
+});

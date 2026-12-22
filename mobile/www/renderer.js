@@ -160,6 +160,30 @@ const panes = {};
 let lastMuseLoadAt = Date.now();
 const showBoxes = {};
 const sendBoxes = {};
+// Přihlášení per panel: 'in' | 'out' | 'unknown' (auth.js).
+// Tlačítko „Otevřít odkaz“ se skryje jen při jistém 'in' –
+// magic link už pak není potřeba; při 'out' i 'unknown'
+// zůstává vidět.
+const authState = {}; // id -> { state, reason }
+const statusPollTimers = {};
+function applyLinkButtonVisibility(svc) {
+  const pane = panes[svc.id];
+  if (!pane) return;
+  const btn = pane.querySelector('[data-act="link"]');
+  if (btn) {
+    btn.hidden = window.PolyMindAuth.linkButtonHidden(
+      authState[svc.id]?.state || 'unknown');
+  }
+}
+function setAuthState(svc, state, reason) {
+  const prev = authState[svc.id];
+  if (prev && prev.state === state && prev.reason === reason) return;
+  authState[svc.id] = { state, reason };
+  if (!prev || prev.state !== state) {
+    diag('auth-state', { service: svc.id, state, reason });
+  }
+  applyLinkButtonVisibility(svc);
+}
 
 // --- Panely ---------------------------------------------------------------
 // Panel (sloupec + webview) se vytváří až když je AI skutečně potřeba:
@@ -271,9 +295,17 @@ function createPane(svc) {
     } catch { /* webview ještě není dom-ready */ }
   };
   refreshNavButtons();
+  applyLinkButtonVisibility(svc);
   for (const type of ['did-navigate', 'did-navigate-in-page',
                       'did-finish-load', 'dom-ready']) {
     view.addEventListener(type, refreshNavButtons);
+  }
+  // Po navigaci (typicky dokončené přihlášení přes magic link /
+  // Google) stav přehodnotit hned, ne až při dalším 2,5s pollu,
+  // aby tlačítko odkazu zmizelo bez restartu.
+  for (const type of ['did-navigate', 'did-navigate-in-page',
+                      'did-finish-load']) {
+    view.addEventListener(type, () => scheduleStatusPoll(svc));
   }
   if (svc.ai) {
     view.addEventListener('did-finish-load', () => {
@@ -2919,6 +2951,8 @@ function updatePillStatus(svc) {
   }
 }
 function buildStatusScript() {
+  // Signály pro stav panelu i detekci přihlášení (auth.js).
+  // Jen čtení DOM, žádná interakce se stránkou.
   return `(() => {
     const visible = (el) => {
       const r = el.getBoundingClientRect();
@@ -2933,36 +2967,73 @@ function buildStatusScript() {
       /stop|zastavit|přerušit|arrêter|detener|parar|остановить/.test(labelOf(b)));
     const password = [...document.querySelectorAll('input[type="password"]')]
       .some(visible);
+    const emailForm = [...document.querySelectorAll(
+      'input[type="email"], input[autocomplete="email"], ' +
+      'input[autocomplete="username"]')].some(visible);
     const loginButton = buttons.some((b) =>
       /^(sign in|log in|login|přihlásit|přihlášení|anmelden|se connecter|iniciar sesión)/.test(
         labelOf(b).trim()));
     const loginUrl = /login|signin|sign-in|auth/.test(location.pathname);
+    const bodyText = document.body
+      ? document.body.innerText.slice(0, 4000) : '';
+    const magicLink = /check your email|we sent (you )?a link|sent a link to|zkontrolujte (svůj )?e-?mail|poslali jsme (vám )?odkaz|ověřte (svůj )?e-?mail/i
+      .test(bodyText);
+    const composer = [...document.querySelectorAll(
+      'textarea, [contenteditable="true"], [contenteditable=""]')]
+      .some(visible);
+    // Účet/avatar: aria popisky účtu/profilu, avatar obrázky,
+    // GitHub meta user-login. Odhlášení bývá schované v menu,
+    // takže se hledá i mezi neviditelnými tlačítky – odhlášená
+    // stránka „Sign out“ v DOM nemá.
+    const accountEls = [...document.querySelectorAll(
+      '[aria-label*="account" i], [aria-label*="profile" i], ' +
+      '[aria-label*="user menu" i], [aria-label*="účet" i], ' +
+      '[aria-label*="profil" i], [data-testid*="avatar" i], ' +
+      '[data-testid*="profile" i], img[alt*="avatar" i], ' +
+      'img[alt*="profile" i]')].filter(visible);
+    const ghUser = document.querySelector('meta[name="user-login"]');
+    const account = accountEls.length > 0 ||
+      !!(ghUser && ghUser.getAttribute('content'));
+    const signOut = [...document.querySelectorAll(
+      'button, [role="button"], a, [role="menuitem"]')].some((b) =>
+      /^(sign out|log out|logout|odhlásit|odhlášení|abmelden|se déconnecter|cerrar sesión)/.test(
+        labelOf(b).trim()));
     const errorText = /something went wrong|an error occurred|něco se pokazilo|došlo k chybě/i
-      .test(document.body ? document.body.innerText.slice(0, 4000) : '');
+      .test(bodyText);
     return JSON.stringify({
-      generating,
-      login: password || (loginButton && loginUrl) || (loginUrl && !generating),
+      generating, password, emailForm, loginButton, loginUrl,
+      magicLink, composer, account, signOut,
       error: errorText && !generating,
     });
   })()`;
 }
-setInterval(async () => {
-  for (const svc of SERVICES) {
-    if (!svc.ai || !isEnabled(svc) || !views[svc.id]) continue;
-    if (views[svc.id].isCreated && !views[svc.id].isCreated()) continue;
-    try {
-      const raw = await views[svc.id].executeJavaScript(buildStatusScript());
-      const data = typeof raw === 'string' ? JSON.parse(raw) : raw;
-      const entry = panelState[svc.id];
-      if (data.generating) setPanelState(svc, 'generating');
-      else if (data.login) setPanelState(svc, 'login');
-      else if (data.error) setPanelState(svc, 'error');
-      else if (entry && entry.state === 'generating') setPanelState(svc, 'done');
-      else if (entry && ['login', 'error'].includes(entry.state)) {
-        setPanelState(svc, 'idle');
-      }
-    } catch { /* panel se načítá */ }
-  }
+async function pollPanelStatus(svc) {
+  if (!isEnabled(svc) || !views[svc.id]) return;
+  if (views[svc.id].isCreated && !views[svc.id].isCreated()) return;
+  try {
+    const raw = await views[svc.id].executeJavaScript(buildStatusScript());
+    const data = typeof raw === 'string' ? JSON.parse(raw) : raw;
+    const auth = window.PolyMindAuth.classifyAuth(svc.id, data);
+    setAuthState(svc, auth.state, auth.reason);
+    if (!svc.ai) return; // dev panely: jen přihlášení, ne tečka stavu
+    const entry = panelState[svc.id];
+    if (data.generating) setPanelState(svc, 'generating');
+    else if (auth.state === 'out') setPanelState(svc, 'login');
+    else if (data.error) setPanelState(svc, 'error');
+    else if (entry && entry.state === 'generating') setPanelState(svc, 'done');
+    else if (entry && ['login', 'error'].includes(entry.state)) {
+      setPanelState(svc, 'idle');
+    }
+  } catch { /* panel se načítá */ }
+}
+// Okamžitá re-evaluace po navigaci (debounce, stránka se musí
+// nejdřív vykreslit), jinak pravidelný poll níže.
+function scheduleStatusPoll(svc) {
+  clearTimeout(statusPollTimers[svc.id]);
+  statusPollTimers[svc.id] = setTimeout(() => pollPanelStatus(svc), 900);
+}
+setInterval(() => {
+  for (const svc of SERVICES) pollPanelStatus(svc);
 }, 2500);
 
 // Po odeslání hlídat, až všechny vybrané AI doběhnou, a poslat
