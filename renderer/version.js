@@ -4,4 +4,4 @@
 // Při bumpu verze aktualizovat spolu s kořenovým package.json;
 // mobilní www kopii generuje mobile/scripts/sync-www.mjs přímo
 // z package.json a shodu hlídá mobile/scripts/mobile-adapter.test.mjs.
-window.PolyMindVersion = '1.5.10';
+window.PolyMindVersion = '1.5.11';

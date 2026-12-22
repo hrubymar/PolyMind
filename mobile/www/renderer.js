@@ -2787,6 +2787,8 @@ function formatUpdateMessage(status) {
     'ready-restart': 'updateInstalledRestart',
     'manual-finish': 'updateManualFinish',
     'manual-platform': 'updateManualPlatform',
+    'needs-permission': 'updateNeedsPermission',
+    'installer-opened': 'updateInstallerOpened',
     error: 'updateFailed',
   }[status.phase];
   return key ? t(key, status.params || {}) : (status.message || '');
@@ -2797,7 +2799,8 @@ function renderUpdate(status) {
   updateStatusEl.textContent = formatUpdateMessage(status);
   const actionable = ['available', 'available-manual', 'downloading',
     'installing', 'ready-restart', 'manual-finish',
-    'manual-platform'].includes(status.phase);
+    'manual-platform', 'needs-permission', 'installer-opened',
+    'error'].includes(status.phase);
   const dismissed = status.phase === 'available' &&
     updateDismissedFor === status.latest;
   updateBanner.hidden = !actionable || dismissed;
@@ -2807,6 +2810,8 @@ function renderUpdate(status) {
   updateAction.disabled = false;
   updateAction.textContent =
     status.phase === 'ready-restart' ? t('restartNow') :
+    status.phase === 'needs-permission' ? t('openInstallSettings') :
+    status.phase === 'installer-opened' ? t('installDownloaded') :
     ['available-manual', 'manual-finish', 'manual-platform']
       .includes(status.phase) ? t('openReleasesPage') :
     t('downloadInstall');

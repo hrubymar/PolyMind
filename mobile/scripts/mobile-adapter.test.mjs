@@ -558,3 +558,51 @@ test('detekce přihlášení: klasifikace signálů a skrytí tlačítka odkazu'
   assert.ok(read('renderer', 'styles.css')
     .includes('.pane-head button[hidden]'));
 });
+
+test('in-app aktualizace Android: oprávnění, ověření APK, instalátor', () => {
+  const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
+  const read = (...parts) => readFileSync(join(root, ...parts), 'utf8');
+  const plugin = read('mobile', 'native', 'android',
+    'PolyMindWebViewsPlugin.java');
+  const prepare = read('mobile', 'scripts', 'prepare-native.mjs');
+  const mobile = read('renderer', 'mobile.js');
+  const renderer = read('renderer', 'renderer.js');
+
+  // Manifest oprávnění + runtime kontrola + nastavení neznámých
+  // aplikací; po návratu z nastavení instalátor pokračuje sám.
+  assert.match(prepare, /REQUEST_INSTALL_PACKAGES/);
+  assert.match(plugin, /canRequestPackageInstalls/);
+  assert.match(plugin, /ACTION_MANAGE_UNKNOWN_APP_SOURCES/);
+  assert.match(plugin, /handleOnResume/);
+  assert.match(plugin, /pendingInstallApk/);
+  assert.match(plugin, /"needs-permission"/);
+  assert.match(plugin, /"installer-opened"/);
+
+  // Instalátor: FileProvider content URI, MIME a flagy.
+  assert.match(plugin, /FileProvider\.getUriForFile/);
+  assert.match(plugin, /application\/vnd\.android\.package-archive/);
+  assert.match(plugin, /FLAG_GRANT_READ_URI_PERMISSION/);
+  assert.match(plugin, /FLAG_ACTIVITY_NEW_TASK/);
+
+  // Stažený balíček se ověří před instalací a chyby se logují
+  // i ukazují (fáze error), nic se tiše nespolkne.
+  assert.match(plugin, /getResponseCode/);
+  assert.match(plugin, /incomplete download/);
+  assert.match(plugin, /getPackageArchiveInfo/);
+  assert.match(plugin, /update-install/);
+  assert.match(mobile, /assetSize/);
+  assert.match(mobile, /installDownloadedUpdate/);
+  assert.match(mobile, /'update-install'/);
+
+  // UI fáze: oprávnění i otevřený instalátor mají vlastní text
+  // a akční tlačítko, chyba jde zopakovat.
+  assert.match(renderer, /'needs-permission': 'updateNeedsPermission'/);
+  assert.match(renderer, /'installer-opened': 'updateInstallerOpened'/);
+  assert.match(renderer, /openInstallSettings/);
+  assert.match(renderer, /installDownloaded/);
+
+  // iOS parita metod pluginu.
+  const ios = read('mobile', 'native', 'ios',
+    'PolyMindWebViewsPlugin.swift');
+  assert.match(ios, /name: "installDownloadedUpdate"/);
+});

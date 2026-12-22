@@ -28,6 +28,7 @@ public class PolyMindWebViewsPlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "openExternal", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "getVersion", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "downloadAndInstall", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "installDownloadedUpdate", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "exitApp", returnType: CAPPluginReturnPromise),
     ]
 
@@ -348,6 +349,10 @@ public class PolyMindWebViewsPlugin: CAPPlugin, CAPBridgedPlugin {
         // aby seznam metod seděl s Androidem a JS volání nespadlo
         // na „not implemented“.
         call.reject("downloadAndInstall is not available on iOS")
+    }
+
+    @objc func installDownloadedUpdate(_ call: CAPPluginCall) {
+        call.reject("installDownloadedUpdate is not available on iOS")
     }
 
     @objc func exitApp(_ call: CAPPluginCall) {

@@ -541,7 +541,15 @@
   };
   let pendingUpdate = null;
   let updateStatusCallback = null;
+  let lastUpdatePhase = null;
   plugin.addListener('updateStatus', (data) => {
+    lastUpdatePhase = data.phase;
+    try {
+      window.desktop?.log('update-install',
+        { phase: data.phase, latest: data.latest,
+          percent: data.percent, error: data.error || null },
+        data.phase === 'error' ? 'error' : 'info');
+    } catch { /* log není kritický */ }
     if (updateStatusCallback) {
       updateStatusCallback({
         phase: data.phase,
@@ -589,9 +597,24 @@
       // iOS: IPA se takhle nainstalovat nedá, otevře se release.
       if (platform === 'android' && pendingUpdate?.assetUrl) {
         try {
+          // Po návratu z nastavení oprávnění / zavření
+          // instalátoru stačí znovu spustit instalátor nad
+          // staženým APK, nestahovat znovu.
+          if (['needs-permission', 'installer-opened']
+              .includes(lastUpdatePhase)) {
+            try {
+              await plugin.installDownloadedUpdate({
+                version: pendingUpdate.latest,
+              });
+              return { phase: lastUpdatePhase,
+                latest: pendingUpdate.latest,
+                params: { latest: pendingUpdate.latest } };
+            } catch { /* stažený soubor zmizel: stáhnout znovu */ }
+          }
           await plugin.downloadAndInstall({
             url: pendingUpdate.assetUrl,
             version: pendingUpdate.latest,
+            size: pendingUpdate.assetSize || 0,
           });
           return { phase: 'downloading',
             latest: pendingUpdate.latest,
@@ -627,6 +650,9 @@
             latest,
             releaseUrl: release.html_url,
             assetUrl: asset?.browser_download_url || null,
+            // Velikost assetu: nativní strana proti ní ověří,
+            // že se APK stáhlo celé, než spustí instalátor.
+            assetSize: asset?.size || 0,
           };
           return {
             phase: 'available',

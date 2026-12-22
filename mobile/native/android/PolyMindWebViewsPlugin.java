@@ -8,6 +8,7 @@ import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.net.Uri;
@@ -103,6 +104,12 @@ public class PolyMindWebViewsPlugin extends Plugin {
     private final Map<String, PluginCall> pendingEvals = new HashMap<>();
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private ValueCallback<Uri[]> fileChooserCallback;
+    // Stažené APK čekající na oprávnění „Instalovat neznámé
+    // aplikace“: po návratu z nastavení (handleOnResume) se
+    // instalátor spustí sám, jinak by po udělení oprávnění
+    // instalace tiše skončila a uživatel musel stahovat znovu.
+    private File pendingInstallApk;
+    private String pendingInstallVersion;
     private PermissionRequest pendingPermissionRequest;
 
     @Override
@@ -118,6 +125,27 @@ public class PolyMindWebViewsPlugin extends Plugin {
             pendingOpenLink = null;
             notifyListeners("openLink", event, true);
         }
+    }
+
+    @Override
+    public void handleOnResume() {
+        super.handleOnResume();
+        if (pendingInstallApk != null && pendingInstallApk.exists()
+                && canInstallPackages()) {
+            File apk = pendingInstallApk;
+            String version = pendingInstallVersion;
+            pendingInstallApk = null;
+            pendingInstallVersion = null;
+            nativeLog("update-install",
+                    "permission granted, launching installer " + version);
+            launchInstaller(apk, version);
+        }
+    }
+
+    private boolean canInstallPackages() {
+        return Build.VERSION.SDK_INT < 26
+                || getContext().getPackageManager()
+                        .canRequestPackageInstalls();
     }
 
     // --- Most pro výsledky eval -------------------------------------------
@@ -1156,12 +1184,20 @@ public class PolyMindWebViewsPlugin extends Plugin {
 
     // Stažení nového APK z GitHub Release a otevření systémového
     // instalátoru. Tichá instalace bez potvrzení uživatele na
-    // Androidu nejde; oprávnění instalovat z téhle aplikace si
-    // systém vyžádá sám, případně pošleme uživatele do nastavení.
+    // Androidu nejde. Řetěz musí být celý vidět v logu
+    // (update-install) a žádná chyba se nesmí tiše spolknout:
+    // Martinovi se v 1.5.9 verze našla a stáhla, ale instalace
+    // se nespustila – po otevření nastavení oprávnění totiž
+    // nic instalátor znovu nespustilo a UI nabízelo jen stránku
+    // verzí. Teď: ověření staženého balíčku (HTTP stav, velikost
+    // proti assetu, parsovatelné APK téhle aplikace, novější
+    // verze), fáze needs-permission + automatické pokračování
+    // po návratu z nastavení a fáze installer-opened.
     @PluginMethod
     public void downloadAndInstall(PluginCall call) {
         String url = call.getString("url");
         String version = call.getString("version", "");
+        long expectedSize = call.getLong("size", 0L);
         if (url == null || !url.startsWith("https://github.com/")) {
             call.reject("invalid update url");
             return;
@@ -1169,18 +1205,25 @@ public class PolyMindWebViewsPlugin extends Plugin {
         call.resolve();
         new Thread(() -> {
             try {
-                java.net.HttpURLConnection conn = (java.net.HttpURLConnection)
-                        new java.net.URL(url).openConnection();
+                HttpURLConnection conn = (HttpURLConnection)
+                        new URL(url).openConnection();
                 conn.setInstanceFollowRedirects(true);
+                conn.setConnectTimeout(30000);
+                conn.setReadTimeout(60000);
                 conn.setRequestProperty("User-Agent", "PolyMind");
-                int total = conn.getContentLength();
+                int status = conn.getResponseCode();
+                if (status != 200) {
+                    throw new Exception("download HTTP " + status);
+                }
+                long total = conn.getContentLengthLong();
+                if (total <= 0) total = expectedSize;
                 File apk = new File(getContext().getCacheDir(),
                         "polymind-update.apk");
-                try (java.io.InputStream in = conn.getInputStream();
+                long done = 0;
+                try (InputStream in = conn.getInputStream();
                      java.io.FileOutputStream out =
                              new java.io.FileOutputStream(apk)) {
                     byte[] buffer = new byte[64 * 1024];
-                    long done = 0;
                     int lastPercent = -1;
                     int read;
                     while ((read = in.read(buffer)) > 0) {
@@ -1196,40 +1239,102 @@ public class PolyMindWebViewsPlugin extends Plugin {
                         }
                     }
                 }
-                nativeLog("update-downloaded", version + " " + apk.length());
-                getActivity().runOnUiThread(() -> {
-                    try {
-                        if (Build.VERSION.SDK_INT >= 26
-                                && !getContext().getPackageManager()
-                                        .canRequestPackageInstalls()) {
-                            Intent settings = new Intent(
-                                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                                    Uri.parse("package:"
-                                            + getContext().getPackageName()));
-                            getActivity().startActivity(settings);
-                            emitUpdateStatus("manual-finish", version, 100, null);
-                            return;
-                        }
-                        Uri uri = FileProvider.getUriForFile(getContext(),
-                                getContext().getPackageName() + ".fileprovider",
-                                apk);
-                        Intent intent = new Intent(Intent.ACTION_VIEW);
-                        intent.setDataAndType(uri,
-                                "application/vnd.android.package-archive");
-                        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
-                                | Intent.FLAG_ACTIVITY_NEW_TASK);
-                        getActivity().startActivity(intent);
-                        emitUpdateStatus("manual-finish", version, 100, null);
-                    } catch (Exception e) {
-                        emitUpdateStatus("error", version, 0, e.getMessage());
-                    }
-                });
+                nativeLog("update-install", "downloaded " + version
+                        + " bytes=" + done + " expected=" + expectedSize);
+                if (expectedSize > 0 && done != expectedSize) {
+                    throw new Exception("incomplete download: " + done
+                            + " of " + expectedSize + " bytes");
+                }
+                validateApk(apk);
+                getActivity().runOnUiThread(
+                        () -> launchInstaller(apk, version));
             } catch (Exception e) {
-                nativeLog("update-download-failed",
-                        version + " " + e.getMessage());
-                emitUpdateStatus("error", version, 0, e.getMessage());
+                nativeLog("update-install", "failed " + version
+                        + " " + e.getMessage());
+                emitUpdateStatus("error", version, 0,
+                        String.valueOf(e.getMessage()));
             }
         }).start();
+    }
+
+    // Znovu spustit instalátor nad už staženým APK (tlačítko po
+    // návratu z nastavení oprávnění / po zavření instalátoru),
+    // bez nového stahování.
+    @PluginMethod
+    public void installDownloadedUpdate(PluginCall call) {
+        String version = call.getString("version", "");
+        File apk = pendingInstallApk != null ? pendingInstallApk
+                : new File(getContext().getCacheDir(),
+                        "polymind-update.apk");
+        if (!apk.exists()) {
+            call.reject("downloaded update not found");
+            return;
+        }
+        call.resolve();
+        getActivity().runOnUiThread(() -> launchInstaller(apk, version));
+    }
+
+    private void validateApk(File apk) throws Exception {
+        if (apk.length() < 1024 * 1024) {
+            throw new Exception("downloaded file too small: "
+                    + apk.length() + " bytes");
+        }
+        PackageManager pm = getContext().getPackageManager();
+        PackageInfo info = pm.getPackageArchiveInfo(
+                apk.getAbsolutePath(), 0);
+        if (info == null) {
+            throw new Exception("downloaded file is not a valid APK");
+        }
+        if (!getContext().getPackageName().equals(info.packageName)) {
+            throw new Exception("APK package mismatch: "
+                    + info.packageName);
+        }
+        long newCode = Build.VERSION.SDK_INT >= 28
+                ? info.getLongVersionCode() : info.versionCode;
+        PackageInfo current = pm.getPackageInfo(
+                getContext().getPackageName(), 0);
+        long currentCode = Build.VERSION.SDK_INT >= 28
+                ? current.getLongVersionCode() : current.versionCode;
+        nativeLog("update-install", "apk ok package=" + info.packageName
+                + " version=" + info.versionName + " code=" + newCode
+                + " currentCode=" + currentCode);
+        if (newCode <= currentCode) {
+            throw new Exception("APK is not newer than installed app");
+        }
+    }
+
+    private void launchInstaller(File apk, String version) {
+        try {
+            if (!canInstallPackages()) {
+                pendingInstallApk = apk;
+                pendingInstallVersion = version;
+                nativeLog("update-install",
+                        "needs unknown-apps permission " + version);
+                emitUpdateStatus("needs-permission", version, 100, null);
+                Intent settings = new Intent(
+                        Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:"
+                                + getContext().getPackageName()));
+                settings.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                getActivity().startActivity(settings);
+                return;
+            }
+            Uri uri = FileProvider.getUriForFile(getContext(),
+                    getContext().getPackageName() + ".fileprovider", apk);
+            Intent intent = new Intent(Intent.ACTION_VIEW);
+            intent.setDataAndType(uri,
+                    "application/vnd.android.package-archive");
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    | Intent.FLAG_ACTIVITY_NEW_TASK);
+            getActivity().startActivity(intent);
+            nativeLog("update-install", "installer launched " + version);
+            emitUpdateStatus("installer-opened", version, 100, null);
+        } catch (Exception e) {
+            nativeLog("update-install", "installer launch failed "
+                    + version + " " + e.getMessage());
+            emitUpdateStatus("error", version, 0,
+                    String.valueOf(e.getMessage()));
+        }
     }
 
     private void emitUpdateStatus(String phase, String version,

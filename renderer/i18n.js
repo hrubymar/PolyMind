@@ -154,6 +154,10 @@ const LOCALES = {
     updateInstallingPassword: 'Installing… please confirm the administrator password.',
     updateManualFinish: 'Automatic installation failed, I opened the downloaded package — finish the installation there and restart the app.',
     updateManualPlatform: 'Finish the installation manually from the releases page for this platform.',
+    updateNeedsPermission: 'Version {latest} is downloaded. Allow PolyMind to install unknown apps in system settings, then the installer will open by itself.',
+    updateInstallerOpened: 'The system installer is open — confirm the installation of version {latest} there.',
+    openInstallSettings: 'Allow installation in settings',
+    installDownloaded: 'Install downloaded version',
     updateFailed: 'Update failed: {error}',
   },
   cs: {
@@ -303,6 +307,10 @@ const LOCALES = {
     updateInstallingPassword: 'Instaluju… potvrď prosím heslo správce.',
     updateManualFinish: 'Automatická instalace neprošla, otevřela jsem stažený balíček — dokonči instalaci v něm a pak aplikaci restartuj.',
     updateManualPlatform: 'Pro tuhle platformu instalaci dokonči ručně ze stránky verzí.',
+    updateNeedsPermission: 'Verze {latest} je stažená. Povol v systémovém nastavení instalaci neznámých aplikací pro PolyMind a instalátor se pak otevře sám.',
+    updateInstallerOpened: 'Systémový instalátor je otevřený — potvrď v něm instalaci verze {latest}.',
+    openInstallSettings: 'Povolit instalaci v nastavení',
+    installDownloaded: 'Nainstalovat staženou verzi',
     updateFailed: 'Aktualizace selhala: {error}',
   },
   zh: {
