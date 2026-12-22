@@ -71,27 +71,71 @@
     return { state: 'unknown', reason: s.composer ? 'guest-composer' : 'no-signal' };
   }
 
-  // Má se panel ze stránky bez chatu přesměrovat na přímý
-  // přihlašovací vstup služby (svc.signInUrl)? Jen jistě
-  // nepřihlášený, bez composeru, a jen z kořene domény služby
-  // (landing stránka) – ne z login stránky samotné ani z
-  // konkrétní konverzace. Vrací URL, nebo null.
-  function signInRedirectUrl(service, auth, signals) {
-    const s = signals || {};
-    if (!service || !service.signInUrl) return null;
-    if (!auth || auth.state !== 'out') return null;
-    if (s.composer || s.generating) return null;
+  // Marketingová URL služby (Copilot: copilot.microsoft.com,
+  // microsoft.com/…/copilot, copilot.com landing)? Taková adresa
+  // se nemá obnovovat ani pamatovat – panel má jít rovnou na
+  // přihlašovací vstup. Hosty navíc deklaruje služba
+  // (signInRedirectHosts), cesta musí být landing, ne chat/login.
+  function isMarketingUrl(service, url) {
+    if (!service || !service.signInUrl) return false;
     try {
-      const current = new URL(s.url || '');
+      const current = new URL(url || '');
       const signIn = new URL(service.signInUrl);
       const home = new URL(service.home || service.signInUrl);
-      const hosts = new Set([signIn.hostname, home.hostname]);
-      if (!hosts.has(current.hostname)) return null;
-      if (current.pathname !== '/' && current.pathname !== '') {
-        return null;
+      const hosts = new Set([signIn.hostname, home.hostname,
+        ...(service.signInRedirectHosts || [])]);
+      if (!hosts.has(current.hostname)) return false;
+      const path = current.pathname.toLowerCase();
+      if (/login|signin|sign-in|auth|oauth|chats?\//.test(path)) {
+        return false;
       }
-      return service.signInUrl;
-    } catch { return null; }
+      return path === '/' || path === '' ||
+        /(^|\/)(microsoft-)?copilot(\/|$)/.test(path) ||
+        /^\/[a-z]{2}(-[a-z]{2})?\/?$/.test(path);
+    } catch { return false; }
+  }
+
+  // Má se panel ze stránky bez chatu přesměrovat na přímý
+  // přihlašovací vstup služby (svc.signInUrl)? Vrací rozhodnutí
+  // { url, decision } – decision se loguje, ať je z diagnostiky
+  // poznat, proč redirect (ne)proběhl. Dřívější podmínka
+  // (jen host copilot.com + cesta /) na telefonu nezabrala:
+  // obnovená URL byla copilot.microsoft.com / microsoft.com
+  // marketing a podmínka tiše vrátila null.
+  function signInRedirectDecision(service, auth, signals) {
+    const s = signals || {};
+    const no = (decision) => ({ url: null, decision });
+    if (!service || !service.signInUrl) return no('no-signin-url');
+    if (!auth || auth.state !== 'out') {
+      return no(`auth-${auth ? auth.state : 'unknown'}`);
+    }
+    if (s.composer || s.generating) return no('composer-present');
+    let current;
+    try {
+      current = new URL(s.url || '');
+    } catch { return no('bad-url'); }
+    const signIn = new URL(service.signInUrl);
+    // Už jsme na přihlášení (login stránka / OAuth) – znovu ne.
+    if ((current.hostname === signIn.hostname &&
+         current.pathname === signIn.pathname) ||
+        /login|signin|sign-in|oauth/.test(current.pathname) ||
+        /(^|\.)login\.microsoftonline\.com$/.test(current.hostname) ||
+        /(^|\.)accounts\.google\.com$/.test(current.hostname)) {
+      return no('already-login');
+    }
+    // „Download the app“ landing bez composeru je jistě
+    // marketing bez chatu, ať je na jakémkoli hostu/cestě.
+    if (s.downloadApp) {
+      return { url: service.signInUrl, decision: 'app-download-landing' };
+    }
+    if (isMarketingUrl(service, s.url)) {
+      return { url: service.signInUrl, decision: 'marketing-url' };
+    }
+    return no(`not-marketing:${current.hostname}${current.pathname}`);
+  }
+
+  function signInRedirectUrl(service, auth, signals) {
+    return signInRedirectDecision(service, auth, signals).url;
   }
 
   // UI pravidlo: skrýt jen při jistém přihlášení.
@@ -100,6 +144,7 @@
   }
 
   const api = { classifyAuth, linkButtonHidden, signInRedirectUrl,
+    signInRedirectDecision, isMarketingUrl,
     GUEST_OK: [...GUEST_OK] };
   if (typeof window !== 'undefined') window.PolyMindAuth = api;
   if (typeof module !== 'undefined' && module.exports) {

@@ -20,7 +20,9 @@ const SERVICES = [
   // z landing stránky přesměruje a po přihlášení se vrátí chat.
   { id: 'copilot', name: 'Copilot', ai: true, color: '#38bdf8',
     home: 'https://copilot.com/', newChat: 'https://copilot.com/',
-    signInUrl: 'https://copilot.com/login?ru=%2F' },
+    signInUrl: 'https://copilot.com/login?ru=%2F',
+    signInRedirectHosts: ['copilot.microsoft.com',
+      'www.microsoft.com', 'microsoft.com'] },
   { id: 'github', name: 'GitHub', ai: false, color: '#f0f6fc', home: 'https://github.com/' },
   // Přímo přihlašovací vstup Azure DevOps: nepřihlášeného pošle na
   // Microsoft login a po přihlášení vrátí na https://dev.azure.com/
@@ -176,6 +178,22 @@ const sendBoxes = {};
 const authState = {}; // id -> { state, reason }
 const statusPollTimers = {};
 const signInRedirectAt = {}; // id -> čas posledního přesměrování na login
+const signInDecisionLog = {}; // id -> poslední zalogované rozhodnutí
+// Domeček/nová konverzace služby se signInUrl (Copilot): dokud
+// není jistě přihlášený (nebo guest chat s composerem), vede
+// rovnou na přihlašovací vstup – landing stránka na mobilu
+// nabízí jen „Download the app“. Přihlášeného login vrátí do
+// chatu (ru=/), takže ani omylem nevadí.
+function homeUrl(svc) {
+  if (svc.signInUrl) {
+    const auth = authState[svc.id];
+    if (!auth || (auth.state !== 'in' &&
+        auth.reason !== 'guest-composer')) {
+      return svc.signInUrl;
+    }
+  }
+  return svc.home;
+}
 function applyLinkButtonVisibility(svc) {
   const pane = panes[svc.id];
   if (!pane) return;
@@ -219,8 +237,17 @@ function createPane(svc) {
       <button data-act="link" title="${t('openLink')}" aria-label="${t('openLink')}"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg></button>
       <button data-act="close" class="pane-close" title="${t('closePanel')}">✕</button>
     </div>`;
-  const initialUrl = isRememberedUrl(svc, lastUrls[svc.id])
-    ? lastUrls[svc.id] : svc.home;
+  // Obnovená marketingová URL (Copilot landing) se neobnovuje:
+  // panel jde rovnou na přihlášení, bez čekání na status poll.
+  const remembered = isRememberedUrl(svc, lastUrls[svc.id]) &&
+    !window.PolyMindAuth.isMarketingUrl(svc, lastUrls[svc.id]) &&
+    !window.PolyMindLink.isAppStoreUrl(lastUrls[svc.id]);
+  const initialUrl = remembered ? lastUrls[svc.id] : homeUrl(svc);
+  if (!remembered && lastUrls[svc.id] &&
+      window.PolyMindAuth.isMarketingUrl(svc, lastUrls[svc.id])) {
+    diag('signin-redirect', { service: svc.id,
+      reason: 'restored-marketing-url', url: lastUrls[svc.id] });
+  }
   let view;
   if (IS_MOBILE) {
     view = window.PolyMindMobile.createView(svc, initialUrl);
@@ -270,7 +297,9 @@ function createPane(svc) {
   views[svc.id] = view;
 
   const rememberUrl = (event) => {
-    if (event.url && isRememberedUrl(svc, event.url)) {
+    if (event.url && isRememberedUrl(svc, event.url) &&
+        !window.PolyMindAuth.isMarketingUrl(svc, event.url) &&
+        !window.PolyMindLink.isAppStoreUrl(event.url)) {
       lastUrls[svc.id] = event.url;
       localStorage.setItem('lastUrls', JSON.stringify(lastUrls));
     }
@@ -289,7 +318,7 @@ function createPane(svc) {
       if (act === 'back' && view.canGoBack()) view.goBack();
       if (act === 'forward' && view.canGoForward()) view.goForward();
       if (act === 'reload') view.reload();
-      if (act === 'home') view.loadURL(svc.home);
+      if (act === 'home') view.loadURL(homeUrl(svc));
       if (act === 'link') openLinkDialog(svc);
       if (act === 'close') closePane(svc);
     });
@@ -324,6 +353,9 @@ function createPane(svc) {
     const title = pane.querySelector('[data-usage-hover]');
     if (title) attachUsageHover(title, svc);
   }
+  // Hned po vytvoření ověřit přihlášení a případně přesměrovat
+  // z marketingové landing stránky na login (bez cooldownu).
+  scheduleStatusPoll(svc, true);
   return view;
 }
 function ensurePane(svc) {
@@ -565,6 +597,9 @@ function onShowToggle(svc, checked) {
     visible[svc.id] = checked;
   }
   applyVisible();
+  // Zobrazení panelu: marketingová landing se přesměruje na
+  // login hned, cooldown z pollu ji nesmí zdržet.
+  if (checked) scheduleStatusPoll(svc, true);
 }
 
 // --- Otevřít odkaz v panelu (magic link z e-mailu) ------------------------
@@ -615,6 +650,12 @@ function closeLinkDialog() {
 }
 
 function confirmLinkDialog() {
+  if (window.PolyMindLink.isAppStoreUrl(linkInput.value)) {
+    diag('panel-store-blocked', { id: linkService?.id, via: 'open-link' });
+    linkError.textContent = t('openLinkInvalid');
+    linkError.hidden = false;
+    return;
+  }
   const url = window.PolyMindLink.normalizeOpenUrl(linkInput.value);
   if (!url || !linkService) {
     linkError.textContent = t('openLinkInvalid');
@@ -652,6 +693,10 @@ linkInput.addEventListener('keydown', (event) => {
 // nasměrovat do panelu podle domény, neznámou doménu do aktuálního
 // panelu. Cílový panel se ukáže (na mobilu jako aktivní tab).
 function openExternalLink(rawUrl) {
+  if (window.PolyMindLink.isAppStoreUrl(rawUrl)) {
+    diag('panel-store-blocked', { via: 'external-link' });
+    return;
+  }
   const url = window.PolyMindLink.normalizeOpenUrl(rawUrl);
   if (!url) return;
   const targetId = window.PolyMindLink.serviceIdForUrl(SERVICE_HOSTS, url);
@@ -1763,6 +1808,11 @@ function newChatUrl(svc, text) {
   // dopíše/odešle injekcí jako u ostatních.
   if (svc.id === 'grok') return `https://grok.com/?q=${encodeURIComponent(text)}`;
   if (svc.id === 'claude') return `https://claude.ai/new?q=${encodeURIComponent(text)}`;
+  // Copilot bez jistého přihlášení: nová konverzace přes login
+  // vstup, ne přes marketingovou landing stránku.
+  if (svc.signInUrl && homeUrl(svc) === svc.signInUrl) {
+    return svc.signInUrl;
+  }
   return svc.newChat;
 }
 
@@ -3158,7 +3208,7 @@ function buildStatusScript() {
     });
   })()`;
 }
-async function pollPanelStatus(svc) {
+async function pollPanelStatus(svc, forceSignIn = false) {
   if (!isEnabled(svc) || !views[svc.id]) return;
   if (views[svc.id].isCreated && !views[svc.id].isCreated()) return;
   try {
@@ -3171,15 +3221,40 @@ async function pollPanelStatus(svc) {
     // zbývá jen „Download the app“. Jen viditelný panel a s
     // cooldownem, ať se po odhlášení/zrušení login flow netočí
     // dokola; po přihlášení login vrátí zpět na chat.
-    const signInUrl = window.PolyMindAuth.signInRedirectUrl(
+    // Rozhodnutí se loguje (host, stav, důvod) při každé změně,
+    // ať příští log ukáže, proč redirect (ne)proběhl – dřív se
+    // podmínka tiše nesplnila a nebylo co číst.
+    const decision = window.PolyMindAuth.signInRedirectDecision(
       svc, auth, data);
-    if (signInUrl && panes[svc.id] &&
-        !panes[svc.id].classList.contains('hidden') &&
-        Date.now() - (signInRedirectAt[svc.id] || 0) > 5 * 60 * 1000) {
-      signInRedirectAt[svc.id] = Date.now();
-      diag('signin-redirect', { service: svc.id, reason: auth.reason });
-      views[svc.id].loadURL(signInUrl);
+    let host = '';
+    let path = '';
+    try {
+      const parsed = new URL(data.url || '');
+      host = parsed.hostname;
+      path = parsed.pathname;
+    } catch { /* bez URL */ }
+    const visiblePane = panes[svc.id] &&
+      !panes[svc.id].classList.contains('hidden');
+    const cooldown = Date.now() - (signInRedirectAt[svc.id] || 0) <
+      (forceSignIn ? 10000 : 5 * 60 * 1000);
+    const outcome = !decision.url ? decision.decision
+      : !visiblePane ? 'pane-hidden'
+      : cooldown ? 'cooldown' : 'redirect';
+    const logKey = [host, path, auth.state, auth.reason, outcome]
+      .join('|');
+    if (svc.signInUrl && signInDecisionLog[svc.id] !== logKey) {
+      signInDecisionLog[svc.id] = logKey;
+      diag('signin-redirect-decision', { service: svc.id, host,
+        path, state: auth.state, reason: auth.reason,
+        decision: outcome, force: !!forceSignIn });
     }
+    if (outcome === 'redirect') {
+      signInRedirectAt[svc.id] = Date.now();
+      diag('signin-redirect', { service: svc.id, reason: auth.reason,
+        host, path });
+      views[svc.id].loadURL(decision.url);
+    }
+    if (auth.state === 'in') signInRedirectAt[svc.id] = 0;
     if (!svc.ai) return; // dev panely: jen přihlášení, ne tečka stavu
     const entry = panelState[svc.id];
     if (data.generating) setPanelState(svc, 'generating');
@@ -3193,9 +3268,10 @@ async function pollPanelStatus(svc) {
 }
 // Okamžitá re-evaluace po navigaci (debounce, stránka se musí
 // nejdřív vykreslit), jinak pravidelný poll níže.
-function scheduleStatusPoll(svc) {
+function scheduleStatusPoll(svc, forceSignIn = false) {
   clearTimeout(statusPollTimers[svc.id]);
-  statusPollTimers[svc.id] = setTimeout(() => pollPanelStatus(svc), 900);
+  statusPollTimers[svc.id] = setTimeout(
+    () => pollPanelStatus(svc, forceSignIn), 900);
 }
 setInterval(() => {
   for (const svc of SERVICES) pollPanelStatus(svc);

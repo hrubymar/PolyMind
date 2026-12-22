@@ -73,8 +73,25 @@ function isInternal(url) {
   return !!parsed && hostMatches(parsed.hostname, INTERNAL_HOSTS);
 }
 
-// 'same-panel' | 'popup' | 'external'
+// Odkaz do obchodu s aplikacemi se v panelu nikdy neotevře
+// (Copilot „Download the app“ uneslo panel na Play Store).
+// Stejnou blokaci mají mobilní pluginy i renderer (link.js).
+const STORE_HOSTS = ['play.google.com', 'apps.apple.com',
+  'itunes.apple.com'];
+function isAppStoreUrl(url) {
+  const text = String(url || '').trim();
+  if (/^(market|itms-apps|itms):/i.test(text)) return true;
+  if (/^intent:/i.test(text) &&
+      /market|play\.google\.com|com\.android\.vending/i.test(text)) {
+    return true;
+  }
+  const parsed = parseHttpUrl(text);
+  return !!parsed && hostMatches(parsed.hostname, STORE_HOSTS);
+}
+
+// 'same-panel' | 'popup' | 'external' | 'blocked'
 function windowOpenAction(url) {
+  if (isAppStoreUrl(url)) return 'blocked';
   const parsed = parseHttpUrl(url);
   if (!parsed) return 'external';
   if (hostMatches(parsed.hostname, SAME_PANEL_HOSTS)) return 'same-panel';
@@ -82,4 +99,5 @@ function windowOpenAction(url) {
   return 'external';
 }
 
-module.exports = { INTERNAL_HOSTS, SAME_PANEL_HOSTS, isInternal, windowOpenAction };
+module.exports = { INTERNAL_HOSTS, SAME_PANEL_HOSTS, isInternal,
+  windowOpenAction, isAppStoreUrl };

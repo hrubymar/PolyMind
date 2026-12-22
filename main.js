@@ -33,7 +33,7 @@ for (const flag of [
   app.commandLine.appendSwitch(flag);
 }
 app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion');
-const { windowOpenAction } = require('./nav');
+const { windowOpenAction, isAppStoreUrl } = require('./nav');
 
 // --- Diagnostický log -------------------------------------------------------
 // JSON řádky v userData/polymind.log, aby šel soubor poslat k analýze,
@@ -265,8 +265,22 @@ app.whenReady().then(() => {
       }
     });
 
+    // Navigace do obchodu s aplikacemi (Play Store/App Store)
+    // v panelu nikdy – stránka zůstane, kde je (Copilot
+    // „Download the app“). Stejně mobilní pluginy.
+    contents.on('will-navigate', (event, url) => {
+      if (isAppStoreUrl(url)) {
+        event.preventDefault();
+        writeLog('warn', 'panel-store-blocked', { url });
+      }
+    });
+
     contents.setWindowOpenHandler(({ url }) => {
       const action = windowOpenAction(url);
+      if (action === 'blocked') {
+        writeLog('warn', 'panel-store-blocked', { url });
+        return { action: 'deny' };
+      }
       if (action === 'same-panel') {
         // Microsoft/Azure přihlašování přímo v panelu, ne popup ani
         // výchozí prohlížeč.

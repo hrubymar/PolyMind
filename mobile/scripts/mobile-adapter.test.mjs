@@ -487,7 +487,8 @@ test('detekce přihlášení: klasifikace signálů a skrytí tlačítka odkazu'
   const read = (...parts) => readFileSync(join(root, ...parts), 'utf8');
   const sandbox = { window: {}, module: { exports: {} }, URL };
   vm.runInNewContext(read('renderer', 'auth.js'), sandbox);
-  const { classifyAuth, linkButtonHidden, signInRedirectUrl } =
+  const { classifyAuth, linkButtonHidden, signInRedirectUrl,
+    signInRedirectDecision, isMarketingUrl } =
     sandbox.module.exports;
   const state = (id, signals) => classifyAuth(id, signals).state;
 
@@ -530,14 +531,40 @@ test('detekce přihlášení: klasifikace signálů a skrytí tlačítka odkazu'
   // Přesměrování na přímý login vstup: jen nepřihlášená landing
   // stránka v kořeni domény, ne chat/konverzace/login stránka.
   const copilot = { id: 'copilot', home: 'https://copilot.com/',
-    signInUrl: 'https://copilot.com/login?ru=%2F' };
+    signInUrl: 'https://copilot.com/login?ru=%2F',
+    signInRedirectHosts: ['copilot.microsoft.com',
+      'www.microsoft.com', 'microsoft.com'] };
   const out = { state: 'out', reason: 'app-download-landing' };
   assert.equal(signInRedirectUrl(copilot, out,
     { downloadApp: true, url: 'https://copilot.com/' }),
     'https://copilot.com/login?ru=%2F');
+  // Obnovená marketingová URL z minula (přesně Martinův případ
+  // 1.5.11): copilot.microsoft.com i microsoft.com landing se
+  // přesměrují na login, dřív podmínka host+kořen tiše selhala.
   assert.equal(signInRedirectUrl(copilot, out,
-    { url: 'https://copilot.microsoft.com/' }), null,
-    'jiná doména než home/signIn se nepřesměrovává');
+    { url: 'https://copilot.microsoft.com/' }),
+    'https://copilot.com/login?ru=%2F');
+  assert.equal(signInRedirectUrl(copilot, out,
+    { downloadApp: true,
+      url: 'https://www.microsoft.com/cs-cz/microsoft-copilot' }),
+    'https://copilot.com/login?ru=%2F');
+  assert.equal(signInRedirectUrl(copilot, out,
+    { url: 'https://www.microsoft.com/en-us/copilot' }),
+    'https://copilot.com/login?ru=%2F');
+  assert.equal(isMarketingUrl(copilot,
+    'https://copilot.microsoft.com/'), true);
+  assert.equal(isMarketingUrl(copilot,
+    'https://copilot.com/chats/abc'), false);
+  // Rozhodnutí nese důvod do logu.
+  assert.equal(signInRedirectDecision(copilot, out,
+    { downloadApp: true, url: 'https://copilot.com/' }).decision,
+    'app-download-landing');
+  assert.equal(signInRedirectDecision(copilot, { state: 'in' },
+    { composer: true, account: true,
+      url: 'https://copilot.com/' }).decision, 'auth-in');
+  assert.equal(signInRedirectDecision(copilot, out,
+    { url: 'https://login.microsoftonline.com/common/oauth2' })
+    .decision, 'already-login');
   assert.equal(signInRedirectUrl(copilot, { state: 'in' },
     { composer: true, url: 'https://copilot.com/' }), null);
   assert.equal(signInRedirectUrl(copilot, out,
@@ -572,7 +599,30 @@ test('detekce přihlášení: klasifikace signálů a skrytí tlačítka odkazu'
   assert.match(renderer,
     /signInUrl: 'https:\/\/copilot\.com\/login\?ru=%2F'/);
   assert.match(renderer, /copilot: \['copilot\.com', 'copilot\.microsoft\.com'\]/);
-  assert.match(renderer, /signInRedirectUrl/);
+  assert.match(renderer, /signInRedirectDecision/);
+  assert.match(renderer, /signin-redirect-decision/);
+  assert.match(renderer, /restored-marketing-url/);
+  assert.match(renderer, /signInRedirectHosts/);
+  // Obchod s aplikacemi se v panelu neotevře nikde: renderer
+  // (link.js), desktop (nav.js + will-navigate), Android, iOS.
+  const linkSandbox = { window: {}, module: { exports: {} }, URL };
+  vm.runInNewContext(read('renderer', 'link.js'), linkSandbox);
+  const { isAppStoreUrl } = linkSandbox.module.exports;
+  assert.equal(isAppStoreUrl(
+    'https://play.google.com/store/apps/details?id=com.microsoft.copilot'),
+    true);
+  assert.equal(isAppStoreUrl('https://apps.apple.com/app/id1'), true);
+  assert.equal(isAppStoreUrl('market://details?id=x'), true);
+  assert.equal(isAppStoreUrl(
+    'intent://scan/#Intent;scheme=market;end'), true);
+  assert.equal(isAppStoreUrl('https://copilot.com/'), false);
+  assert.match(read('nav.js'), /isAppStoreUrl/);
+  assert.match(read('main.js'), /will-navigate/);
+  assert.match(read('main.js'), /panel-store-blocked/);
+  assert.match(read('mobile', 'native', 'android',
+    'PolyMindWebViewsPlugin.java'), /panel-store-blocked/);
+  assert.match(read('mobile', 'native', 'ios',
+    'PolyMindWebViewsPlugin.swift'), /panel-store-blocked/);
   assert.match(renderer, /diag[(]'signin-redirect'/);
   assert.match(renderer, /downloadApp/);
   assert.ok(read('renderer', 'styles.css')

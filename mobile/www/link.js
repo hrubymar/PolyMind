@@ -72,7 +72,28 @@
     return null;
   }
 
-  const api = { normalizeOpenUrl, serviceIdForUrl };
+  // Odkaz do obchodu s aplikacemi (Google Play / App Store /
+  // market/intent schéma)? V panelu se nikdy neotevře – Copilot
+  // „Download the app“ takhle uneslo panel na Play Store stránku
+  // místo chatu. Stejnou blokaci mají nativní pluginy i desktop
+  // (nav.js), tady je pro renderer (vložený odkaz, intent zvenku).
+  const STORE_HOSTS = ['play.google.com', 'apps.apple.com',
+    'itunes.apple.com'];
+  function isAppStoreUrl(url) {
+    const text = String(url || '').trim();
+    if (/^(market|itms-apps|itms):/i.test(text)) return true;
+    if (/^intent:/i.test(text) &&
+        /market|play\.google\.com|com\.android\.vending/i.test(text)) {
+      return true;
+    }
+    try {
+      const parsed = new URL(text);
+      return STORE_HOSTS.some((host) => parsed.hostname === host ||
+        parsed.hostname.endsWith(`.${host}`));
+    } catch { return false; }
+  }
+
+  const api = { normalizeOpenUrl, serviceIdForUrl, isAppStoreUrl };
   if (typeof window !== 'undefined') window.PolyMindLink = api;
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = api;

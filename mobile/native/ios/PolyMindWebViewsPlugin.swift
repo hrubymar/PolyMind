@@ -279,10 +279,7 @@ public class PolyMindWebViewsPlugin: CAPPlugin, CAPBridgedPlugin {
         return docs.appendingPathComponent("polymind.log")
     }
 
-    @objc func log(_ call: CAPPluginCall) {
-        let event = call.getString("event") ?? ""
-        let data = call.getString("data") ?? "{}"
-        let level = call.getString("level") ?? "info"
+    func writeLogLine(level: String, event: String, data: String) {
         DispatchQueue.global(qos: .utility).async {
             let file = self.logFile()
             if let attrs = try? FileManager.default.attributesOfItem(atPath: file.path),
@@ -300,6 +297,12 @@ public class PolyMindWebViewsPlugin: CAPPlugin, CAPBridgedPlugin {
                 try? line.write(to: file, atomically: true, encoding: .utf8)
             }
         }
+    }
+
+    @objc func log(_ call: CAPPluginCall) {
+        writeLogLine(level: call.getString("level") ?? "info",
+                     event: call.getString("event") ?? "",
+                     data: call.getString("data") ?? "{}")
         call.resolve()
     }
 
@@ -431,6 +434,25 @@ extension PolyMindWebViewsPlugin: WKNavigationDelegate {
                         decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
         guard let url = navigationAction.request.url else {
             decisionHandler(.allow)
+            return
+        }
+        // Obchod s aplikacemi v panelu nikdy (Copilot
+        // „Download the app“): zůstat na místě a zalogovat.
+        // Platí i pro popupy, sdílejí navigationDelegate.
+        let host = url.host?.lowercased() ?? ""
+        let scheme0 = url.scheme?.lowercased() ?? ""
+        if ["play.google.com", "apps.apple.com",
+            "itunes.apple.com"].contains(host)
+            || host.hasSuffix(".play.google.com")
+            || ["market", "itms-apps", "itms"].contains(scheme0)
+            || (scheme0 == "intent"
+                && (url.absoluteString.contains("market")
+                    || url.absoluteString.contains("play.google.com")
+                    || url.absoluteString
+                        .contains("com.android.vending"))) {
+            writeLogLine(level: "warn", event: "panel-store-blocked",
+                         data: url.absoluteString)
+            decisionHandler(.cancel)
             return
         }
         let scheme = url.scheme?.lowercased() ?? ""

@@ -586,6 +586,27 @@ public class PolyMindWebViewsPlugin extends Plugin {
 
         @Override
         public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+            // Obchod s aplikacemi v panelu nikdy (Copilot
+            // „Download the app“ uneslo panel na Play Store):
+            // zůstat na místě a zalogovat. Platí i pro popupy,
+            // sdílejí PanelClient.
+            String target = request.getUrl().toString();
+            String host = request.getUrl().getHost();
+            String scheme0 = request.getUrl().getScheme();
+            if ((host != null && (host.equals("play.google.com")
+                    || host.endsWith(".play.google.com")
+                    || host.equals("apps.apple.com")
+                    || host.equals("itunes.apple.com")))
+                    || "market".equals(scheme0)
+                    || "itms-apps".equals(scheme0)
+                    || "itms".equals(scheme0)
+                    || ("intent".equals(scheme0)
+                        && (target.contains("market")
+                            || target.contains("play.google.com")
+                            || target.contains("com.android.vending")))) {
+                nativeLog("panel-store-blocked", id + " " + target);
+                return true;
+            }
             String scheme = request.getUrl().getScheme();
             if (scheme == null || scheme.equals("http") || scheme.equals("https")
                     || scheme.equals("about") || scheme.equals("data")
