@@ -214,10 +214,15 @@ app.whenReady().then(() => {
   app.on('web-contents-created', (_event, contents) => {
     if (contents.getType() !== 'webview') return;
 
-    // Bez tokenu "Electron/…" v User-Agentu se weby chovají jako v Chromu
-    // a přihlašování méně často naráží na blokaci vložených prohlížečů.
+    // Bez tokenů "PolyMind/…" a "Electron/…" v User-Agentu se weby
+    // chovají jako v Chromu a přihlašování (Google
+    // disallowed_useragent) nenaráží na blokaci vložených
+    // prohlížečů. Stejnou identitu drží mobilní panely
+    // (renderer/mobile.js + nativní plugin).
     contents.setUserAgent(
-      contents.getUserAgent().replace(/\sElectron\/[\d.]+/, ''),
+      contents.getUserAgent()
+        .replace(/\sElectron\/[\d.]+/, '')
+        .replace(/\sPolyMind\/[\d.]+/, ''),
     );
 
     // Panel nesmí na pozadí usínat: notifikace a žádosti o schválení

@@ -21,7 +21,8 @@ const mobileJs = readFileSync(
   join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'renderer', 'mobile.js'),
   'utf8');
 
-function makeWorld({ withBridge = true } = {}) {
+function makeWorld({ withBridge = true, platform = 'android',
+                     desktopSite = true, engineUA = null } = {}) {
   const calls = [];
   const listeners = {};
   const nativePromise = async (pluginName, method, options) => {
@@ -82,20 +83,25 @@ function makeWorld({ withBridge = true } = {}) {
   }
 
   const storage = new Map();
+  if (!desktopSite) storage.set('mobileDesktopSite', '0');
   const window = {
     PolyMindVersion: '9.9.9',
-    // Android WebView má androidBridge vždy, i kdyby injektovaný
-    // bridge skript selhal.
-    androidBridge: { postMessage: () => {} },
     addEventListener: () => {},
     visualViewport: null,
   };
+  if (platform === 'ios') {
+    window.webkit = { messageHandlers: { bridge: {} } };
+  } else {
+    // Android WebView má androidBridge vždy, i kdyby injektovaný
+    // bridge skript selhal.
+    window.androidBridge = { postMessage: () => {} };
+  }
   if (withBridge) {
     // Přesně tvar injektovaného native-bridge.js: žádný
     // registerPlugin, legacy Plugins + nativePromise + addListener.
     window.Capacitor = {
       isNativePlatform: () => true,
-      getPlatform: () => 'android',
+      getPlatform: () => platform,
       Plugins: {
         PolyMindWebViews: {
           addListener: (eventName, handler) => {
@@ -120,7 +126,15 @@ function makeWorld({ withBridge = true } = {}) {
   const context = vm.createContext({
     window,
     document,
-    navigator: { language: 'cs-CZ' },
+    navigator: {
+      language: 'cs-CZ',
+      userAgent: engineUA || (platform === 'ios'
+        ? 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) ' +
+          'AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148'
+        : 'Mozilla/5.0 (Linux; Android 15; SM-S921B Build/AP3A; wv) ' +
+          'AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 ' +
+          'Chrome/140.0.7339.51 Mobile Safari/537.36'),
+    },
     localStorage: {
       getItem: (key) => storage.get(key) ?? null,
       setItem: (key, value) => storage.set(key, String(value)),
@@ -153,7 +167,8 @@ test('adapter: líné vytvoření, eval, navigace, Enter', async () => {
   assert.equal(view.isCreated(), true);
   const createCall = calls.find(([name]) => name === 'create');
   assert.equal(createCall[1].id, 'claude');
-  assert.match(createCall[1].userAgent, /Chrome\/131/);
+  assert.match(createCall[1].userAgent, /Chrome\/140\.0\.7339\.51/);
+  assert.doesNotMatch(createCall[1].userAgent, /; wv|Version\/4\.0|Android/);
   assert.doesNotMatch(createCall[1].userAgent, /Mobile/);
 
   // Navigační událost z nativní strany.
@@ -232,4 +247,38 @@ test('zapéčená verze sedí s package.json a načítá se před mobile.js', ()
     'version.js se načítá před mobile.js');
   assert.ok(indexHtml.indexOf('mobile.js') < indexHtml.indexOf('renderer.js'),
     'mobile.js se načítá před renderer.js');
+});
+
+test('UA bez WebView otisku: Android mobilní web', async () => {
+  const { window, calls } = makeWorld({ desktopSite: false });
+  const view = window.PolyMindMobile.createView(
+    { id: 'grok', name: 'Grok' }, 'https://grok.com/');
+  await view.executeJavaScript('1');
+  const ua = calls.find(([name]) => name === 'create')[1].userAgent;
+  // Skutečný model/Android/verze Chromu, ale bez „; wv“ a
+  // „Version/4.0“, podle kterých Google blokuje přihlášení.
+  assert.match(ua, /Linux; Android 15; SM-S921B/);
+  assert.match(ua, /Chrome\/140\.0\.7339\.51 Mobile Safari\/537\.36/);
+  assert.doesNotMatch(ua, /; wv|Version\/4\.0/);
+});
+
+test('UA bez WebView otisku: iOS desktop i mobilní web je Safari', async () => {
+  for (const desktopSite of [true, false]) {
+    const { window, calls } = makeWorld({ platform: 'ios', desktopSite });
+    const view = window.PolyMindMobile.createView(
+      { id: 'gemini', name: 'Gemini' }, 'https://gemini.google.com/');
+    await view.executeJavaScript('1');
+    const ua = calls.find(([name]) => name === 'create')[1].userAgent;
+    assert.match(ua, /AppleWebKit\/605\.1\.15/);
+    assert.match(ua, /Version\/18\.5/);
+    assert.match(ua, /Safari\//);
+    assert.doesNotMatch(ua, /Chrome|; wv/);
+    if (desktopSite) {
+      assert.match(ua, /Macintosh; Intel Mac OS X/);
+      assert.doesNotMatch(ua, /Mobile/);
+    } else {
+      assert.match(ua, /iPhone; CPU iPhone OS 18_5/);
+      assert.match(ua, /Mobile\/15E148 Safari\/604\.1/);
+    }
+  }
 });

@@ -92,6 +92,14 @@ if (platform === 'android') {
   ]);
 
   const gradleFile = join(mobileRoot, 'android', 'app', 'build.gradle');
+  // androidx.webkit: přepis client hints metadat, document-start
+  // skript a allow-list X-Requested-With hlavičky v pluginu
+  // (Google přihlášení jinak blokuje vložené WebView).
+  patch(gradleFile, [
+    ['    implementation project(\':capacitor-android\')',
+     '    implementation project(\':capacitor-android\')\n' +
+     '    implementation "androidx.webkit:webkit:$androidxWebkitVersion"'],
+  ]);
   patchRegex(gradleFile, [
     [/versionCode \d+/, `versionCode ${versionCode}`],
     [/versionName "[^"]*"/, `versionName "${version}"`],

@@ -32,6 +32,7 @@ public class PolyMindWebViewsPlugin: CAPPlugin, CAPBridgedPlugin {
     ]
 
     private var views: [String: WKWebView] = [:]
+    private var popups: [String: WKWebView] = [:]
     private var urlObservations: [String: NSKeyValueObservation] = [:]
     private var pendingEvals: [String: CAPPluginCall] = [:]
     private let evalTimeout: TimeInterval = 45
@@ -115,6 +116,13 @@ public class PolyMindWebViewsPlugin: CAPPlugin, CAPBridgedPlugin {
                 view.isHidden = !visible
                 if visible && front {
                     view.superview?.bringSubviewToFront(view)
+                }
+            }
+            if let popup = self.popups[id] {
+                popup.frame = CGRect(x: x, y: y, width: width, height: height)
+                popup.isHidden = !visible
+                if visible {
+                    popup.superview?.bringSubviewToFront(popup)
                 }
             }
             call.resolve()
@@ -208,6 +216,11 @@ public class PolyMindWebViewsPlugin: CAPPlugin, CAPBridgedPlugin {
                     view.customUserAgent = userAgent
                 }
                 view.reload()
+            }
+            for popup in self.popups.values {
+                if let userAgent, !userAgent.isEmpty {
+                    popup.customUserAgent = userAgent
+                }
             }
             call.resolve()
         }
@@ -389,8 +402,13 @@ extension PolyMindWebViewsPlugin: WKNavigationDelegate {
     }
 
     public func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-        guard let id = id(of: webView) else { return }
         webView.removeFromSuperview()
+        if let popupId = popups.first(
+            where: { $0.value === webView })?.key {
+            popups.removeValue(forKey: popupId)
+            return
+        }
+        guard let id = id(of: webView) else { return }
         views.removeValue(forKey: id)
         urlObservations.removeValue(forKey: id)
         emitNavigation(id: id, type: "gone", url: nil)
@@ -402,10 +420,50 @@ extension PolyMindWebViewsPlugin: WKUIDelegate {
                         createWebViewWith configuration: WKWebViewConfiguration,
                         for navigationAction: WKNavigationAction,
                         windowFeatures: WKWindowFeatures) -> WKWebView? {
-        if navigationAction.targetFrame == nil {
-            webView.load(navigationAction.request)
+        // OAuth popup uvnitř aplikace jako dětské WKWebView nad
+        // panelem. Konfiguraci předává WebKit (sdílené úložiště
+        // cookies s panelem), takže session po přihlášení zůstane
+        // v aplikaci; window.opener/postMessage i window.close()
+        // fungují jako v prohlížeči. Dřív se popup adresa načetla
+        // do téhož panelu a opener vazba se ztratila. UA dědí
+        // Safari identitu panelu (customUserAgent z mobile.js),
+        // jinak WKWebView vypadá jako vložený prohlížeč a Google
+        // přihlášení blokuje.
+        guard let panelId = id(of: webView)
+                ?? popups.first(where: { $0.value === webView })?.key else {
+            if navigationAction.targetFrame == nil {
+                webView.load(navigationAction.request)
+            }
+            return nil
         }
-        return nil
+        configuration.preferences.javaScriptCanOpenWindowsAutomatically = true
+        let child = WKWebView(frame: webView.frame,
+                              configuration: configuration)
+        child.navigationDelegate = self
+        child.uiDelegate = self
+        child.allowsBackForwardNavigationGestures = true
+        child.customUserAgent = webView.customUserAgent
+        child.backgroundColor = UIColor(red: 0.04, green: 0.05,
+                                        blue: 0.09, alpha: 1)
+        if let previous = popups[panelId], previous !== child {
+            previous.removeFromSuperview()
+        }
+        popups[panelId] = child
+        webView.superview?.addSubview(child)
+        child.superview?.bringSubviewToFront(child)
+        return child
+    }
+
+    public func webViewDidClose(_ webView: WKWebView) {
+        guard let panelId = popups.first(
+            where: { $0.value === webView })?.key else { return }
+        webView.removeFromSuperview()
+        popups.removeValue(forKey: panelId)
+        if let panel = views[panelId] {
+            panel.superview?.bringSubviewToFront(panel)
+            emitNavigation(id: panelId, type: "finish",
+                           url: panel.url?.absoluteString)
+        }
     }
 
     public func webView(_ webView: WKWebView,

@@ -151,14 +151,46 @@
   // Desktopový web je výchozí: stránky pak vypadají jako na počítači
   // a automatizace (hledání vstupu, nový chat) používá stejné prvky
   // jako desktopová verze. V nastavení jde přepnout na mobilní web.
-  const DESKTOP_UA = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 ' +
-    '(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
-  const MOBILE_UA = platform === 'ios'
-    ? 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) ' +
-      'AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 ' +
-      'Mobile/15E148 Safari/604.1'
+  //
+  // User-Agent nesmí nést otisk vloženého WebView: Google přihlášení
+  // (disallowed_useragent, „Tento prohlížeč nebo aplikace zřejmě nemá
+  // dostatečné zabezpečení“) blokuje podle tokenů „; wv“ a
+  // „Version/4.0“ v UA, podle client-hints značky „Android WebView“
+  // a hlavičky X-Requested-With. Samotný čistý UA proto nestačí –
+  // nativní strana přepisuje i client hints metadata a hlavičky
+  // (viz PolyMindWebViewsPlugin). Verze Chromu/Safari se bere ze
+  // skutečného enginu (navigator.userAgent hlavního WebView), aby
+  // UA, client hints a možnosti enginu navzájem seděly; pevná stará
+  // verze (dřív Chrome/131) je sama o sobě podezřelá.
+  const engineUA = String(navigator.userAgent || '');
+  const chromeVersion = (engineUA.match(/Chrome\/([\d.]+)/) || [])[1] ||
+    '131.0.0.0';
+  const iosVersion = (engineUA.match(/CPU iPhone OS ([\d_]+)/) || [])[1] ||
+    '18_0';
+  const iosVersionDotted = iosVersion.replace(/_/g, '.');
+  // Mobilní Android UA = výchozí UA enginu bez WebView otisku
+  // („; wv“, „Version/4.0“); model a verze Androidu zůstávají
+  // skutečné, jako v Chrome pro Android.
+  const androidMobileUA = /Android/.test(engineUA)
+    ? engineUA.replace(/;\s*wv(?=[;)])/, '')
+        .replace(/\sVersion\/[\d.]+(?=\sChrome\/)/, '')
     : 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 ' +
-      '(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
+      `(KHTML, like Gecko) Chrome/${chromeVersion} Mobile Safari/537.36`;
+  const DESKTOP_UA = platform === 'ios'
+    // WKWebView je WebKit: desktopová podoba je Safari na Macu, ne
+    // Chrome na Linuxu (nesedící engine Google pozná). Tokeny
+    // Version/ a Safari/ musí být přítomné, jinak WKWebView vypadá
+    // jako vložený prohlížeč.
+    ? 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) ' +
+      'AppleWebKit/605.1.15 (KHTML, like Gecko) ' +
+      `Version/${iosVersionDotted} Safari/605.1.15`
+    : 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 ' +
+      `(KHTML, like Gecko) Chrome/${chromeVersion} Safari/537.36`;
+  const MOBILE_UA = platform === 'ios'
+    ? `Mozilla/5.0 (iPhone; CPU iPhone OS ${iosVersion} like Mac OS X) ` +
+      'AppleWebKit/605.1.15 (KHTML, like Gecko) ' +
+      `Version/${iosVersionDotted} Mobile/15E148 Safari/604.1`
+    : androidMobileUA;
   const desktopSite = () =>
     localStorage.getItem('mobileDesktopSite') !== '0';
   const userAgent = () => (desktopSite() ? DESKTOP_UA : MOBILE_UA);

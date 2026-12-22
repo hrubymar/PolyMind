@@ -39,6 +39,10 @@ import androidx.core.app.ActivityCompat;
 import androidx.core.app.NotificationCompat;
 import androidx.core.content.ContextCompat;
 import androidx.core.content.FileProvider;
+import androidx.webkit.UserAgentMetadata;
+import androidx.webkit.WebSettingsCompat;
+import androidx.webkit.WebViewCompat;
+import androidx.webkit.WebViewFeature;
 
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
@@ -48,16 +52,26 @@ import com.getcapacitor.annotation.CapacitorPlugin;
 
 import org.json.JSONObject;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileWriter;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.HashSet;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 // Nativní WebView panely pro PolyMind. Každá AI má vlastní WebView,
 // které žije nad Capacitor UI; JS vrstva (renderer/mobile.js) mu
@@ -73,6 +87,7 @@ public class PolyMindWebViewsPlugin extends Plugin {
     private static final long EVAL_TIMEOUT_MS = 45000;
 
     private final Map<String, WebView> views = new HashMap<>();
+    private final Map<String, WebView> popups = new HashMap<>();
     private final Map<String, PluginCall> pendingEvals = new HashMap<>();
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private ValueCallback<Uri[]> fileChooserCallback;
@@ -121,6 +136,163 @@ public class PolyMindWebViewsPlugin extends Plugin {
         notifyListeners("navigation", data);
     }
 
+    // --- Identita prohlížeče (Google/OAuth přihlášení) ------------------
+    // Google přihlášení ve vloženém WebView končí chybou
+    // disallowed_useragent („Tento prohlížeč nebo aplikace zřejmě nemá
+    // dostatečné zabezpečení“). Nerozhoduje jen User-Agent řetězec:
+    // Android WebView navíc posílá client hints (sec-ch-ua) se značkou
+    // „Android WebView“, platformu Android i při desktopovém UA a
+    // hlavičku X-Requested-With s názvem balíčku aplikace. Panel proto
+    // musí vystupovat konzistentně jako Chrome: čistý UA (skládá
+    // renderer/mobile.js ze skutečné verze enginu), přepsaná client
+    // hints metadata, prázdný allow-list pro X-Requested-With a pro
+    // hlavní dokument Google přihlášení proxy bez WebView hlaviček
+    // (shouldInterceptRequest níže).
+    private static final Pattern CHROME_VERSION =
+            Pattern.compile("Chrome/([0-9]+(?:\\.[0-9]+)*)");
+
+    private void applyBrowserIdentity(WebView view, String userAgent) {
+        if (userAgent != null && !userAgent.isEmpty()) {
+            view.getSettings().setUserAgentString(userAgent);
+        }
+        String ua = view.getSettings().getUserAgentString();
+        boolean mobile = ua.contains("Mobile") || ua.contains("Android");
+        Matcher matcher = CHROME_VERSION.matcher(ua);
+        String fullVersion = matcher.find() ? matcher.group(1) : "131.0.0.0";
+        String major = fullVersion.split("\\.")[0];
+        try {
+            if (WebViewFeature.isFeatureSupported(
+                    WebViewFeature.USER_AGENT_METADATA)) {
+                List<UserAgentMetadata.BrandVersion> brands = new ArrayList<>();
+                brands.add(new UserAgentMetadata.BrandVersion.Builder()
+                        .setBrand("Chromium").setMajorVersion(major)
+                        .setFullVersion(fullVersion).build());
+                brands.add(new UserAgentMetadata.BrandVersion.Builder()
+                        .setBrand("Google Chrome").setMajorVersion(major)
+                        .setFullVersion(fullVersion).build());
+                brands.add(new UserAgentMetadata.BrandVersion.Builder()
+                        .setBrand("Not-A.Brand").setMajorVersion("99")
+                        .setFullVersion("99.0.0.0").build());
+                UserAgentMetadata.Builder builder =
+                        new UserAgentMetadata.Builder()
+                        .setBrandVersionList(brands)
+                        .setFullVersion(fullVersion)
+                        .setPlatform(mobile ? "Android" : "Linux")
+                        .setMobile(mobile)
+                        .setWow64(false);
+                if (mobile) {
+                    builder.setPlatformVersion("14.0.0")
+                            .setModel("Pixel 8");
+                } else {
+                    builder.setArchitecture("x86").setBitness("64");
+                }
+                UserAgentMetadata metadata = builder.build();
+                WebSettingsCompat.setUserAgentMetadata(
+                        view.getSettings(), metadata);
+            }
+        } catch (Exception e) {
+            nativeLog("ua-metadata-failed", String.valueOf(e.getMessage()));
+        }
+        try {
+            // X-Requested-With s názvem balíčku nesmí odejít na žádný
+            // origin. Na novějších WebView je API no-op (hlavička se
+            // už neposílá), na starších ji tohle vypne.
+            if (WebViewFeature.isFeatureSupported(
+                    WebViewFeature.REQUESTED_WITH_HEADER_ALLOW_LIST)) {
+                WebSettingsCompat.setRequestedWithHeaderOriginAllowList(
+                        view.getSettings(), new HashSet<>());
+            }
+        } catch (Exception ignored) {
+        }
+        try {
+            // Pojistka pro XHR/fetch na Google stránkách: WebView
+            // X-Requested-With přidává jen tehdy, když ji JS sám
+            // nenastavil, takže prázdná hodnota tu balíčkovou přebije.
+            // Zároveň navigator.userAgentData srovná s UA, kdyby
+            // metadata výše engine nepodporoval.
+            if (WebViewFeature.isFeatureSupported(
+                    WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                String script = "(function(){try{"
+                        + "var brands=[{brand:'Chromium',version:'" + major
+                        + "'},{brand:'Google Chrome',version:'" + major
+                        + "'},{brand:'Not-A.Brand',version:'99'}];"
+                        + "var data={brands:brands,mobile:" + mobile
+                        + ",platform:'" + (mobile ? "Android" : "Linux") + "',"
+                        + "getHighEntropyValues:function(hints){"
+                        + "return Promise.resolve({brands:brands,mobile:"
+                        + mobile + ",platform:'"
+                        + (mobile ? "Android" : "Linux")
+                        + "',platformVersion:'" + (mobile ? "14.0.0" : "")
+                        + "',architecture:'" + (mobile ? "" : "x86")
+                        + "',model:'" + (mobile ? "Pixel 8" : "")
+                        + "',uaFullVersion:'" + fullVersion + "',"
+                        + "fullVersionList:brands.map(function(b){return "
+                        + "{brand:b.brand,version:b.version+'.0.0.0'};}),"
+                        + "bitness:'" + (mobile ? "" : "64")
+                        + "',wow64:false});}};"
+                        + "Object.defineProperty(Navigator.prototype,"
+                        + "'userAgentData',{get:function(){return data;},"
+                        + "configurable:true});"
+                        + "if(/(^|\\.)google\\.[a-z.]+$/.test(location.hostname)"
+                        + "||location.hostname==='accounts.youtube.com'){"
+                        + "var open=XMLHttpRequest.prototype.open;"
+                        + "XMLHttpRequest.prototype.open=function(){"
+                        + "var r=open.apply(this,arguments);"
+                        + "try{this.setRequestHeader('X-Requested-With','');}"
+                        + "catch(e){}return r;};"
+                        + "var fetchOrig=window.fetch;"
+                        + "if(fetchOrig){window.fetch=function(input,init){"
+                        + "try{init=init||{};var h=new Headers("
+                        + "init.headers||(input&&input.headers)||undefined);"
+                        + "h.set('X-Requested-With','');init.headers=h;}"
+                        + "catch(e){}return fetchOrig.call(this,input,init);};}"
+                        + "}}catch(e){}})();";
+                WebViewCompat.addDocumentStartJavaScript(view, script,
+                        new HashSet<>(java.util.Collections.singletonList("*")));
+            }
+        } catch (Exception e) {
+            nativeLog("document-start-failed", String.valueOf(e.getMessage()));
+        }
+    }
+
+    private WebView makePanelWebView(String id, String userAgent,
+                                     boolean popup) {
+        WebView view = new WebView(getActivity());
+        WebSettings settings = view.getSettings();
+        settings.setJavaScriptEnabled(true);
+        settings.setDomStorageEnabled(true);
+        settings.setDatabaseEnabled(true);
+        settings.setMediaPlaybackRequiresUserGesture(false);
+        settings.setSupportMultipleWindows(true);
+        settings.setJavaScriptCanOpenWindowsAutomatically(true);
+        settings.setBuiltInZoomControls(true);
+        settings.setDisplayZoomControls(false);
+        settings.setLoadWithOverviewMode(true);
+        settings.setUseWideViewPort(true);
+        settings.setAllowFileAccess(false);
+        settings.setAllowContentAccess(true);
+        applyBrowserIdentity(view, userAgent);
+        CookieManager cookies = CookieManager.getInstance();
+        cookies.setAcceptCookie(true);
+        cookies.setAcceptThirdPartyCookies(view, true);
+        if (!popup) {
+            view.addJavascriptInterface(new EvalBridge(), "PolyMindBridge");
+        }
+        view.setWebViewClient(new PanelClient(id, popup));
+        view.setWebChromeClient(new PanelChromeClient(id));
+        view.setDownloadListener((downloadUrl, userAgentDl, contentDisposition,
+                                  mimeType, contentLength) -> {
+            try {
+                Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(downloadUrl));
+                getActivity().startActivity(intent);
+            } catch (Exception ignored) {
+            }
+        });
+        view.setBackgroundColor(0xFF0B0E17);
+        view.setLayerType(View.LAYER_TYPE_HARDWARE, null);
+        return view;
+    }
+
     @PluginMethod
     public void create(PluginCall call) {
         String id = call.getString("id");
@@ -135,39 +307,7 @@ public class PolyMindWebViewsPlugin extends Plugin {
                 call.resolve();
                 return;
             }
-            WebView view = new WebView(getActivity());
-            WebSettings settings = view.getSettings();
-            settings.setJavaScriptEnabled(true);
-            settings.setDomStorageEnabled(true);
-            settings.setDatabaseEnabled(true);
-            settings.setMediaPlaybackRequiresUserGesture(false);
-            settings.setSupportMultipleWindows(true);
-            settings.setJavaScriptCanOpenWindowsAutomatically(true);
-            settings.setBuiltInZoomControls(true);
-            settings.setDisplayZoomControls(false);
-            settings.setLoadWithOverviewMode(true);
-            settings.setUseWideViewPort(true);
-            settings.setAllowFileAccess(false);
-            settings.setAllowContentAccess(true);
-            if (userAgent != null && !userAgent.isEmpty()) {
-                settings.setUserAgentString(userAgent);
-            }
-            CookieManager cookies = CookieManager.getInstance();
-            cookies.setAcceptCookie(true);
-            cookies.setAcceptThirdPartyCookies(view, true);
-            view.addJavascriptInterface(new EvalBridge(), "PolyMindBridge");
-            view.setWebViewClient(new PanelClient(id));
-            view.setWebChromeClient(new PanelChromeClient(id));
-            view.setDownloadListener((downloadUrl, userAgentDl, contentDisposition,
-                                      mimeType, contentLength) -> {
-                try {
-                    Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(downloadUrl));
-                    getActivity().startActivity(intent);
-                } catch (Exception ignored) {
-                }
-            });
-            view.setBackgroundColor(0xFF0B0E17);
-            view.setLayerType(View.LAYER_TYPE_HARDWARE, null);
+            WebView view = makePanelWebView(id, userAgent, false);
             view.setVisibility(View.GONE);
             FrameLayout content = getActivity().findViewById(android.R.id.content);
             // Plná velikost hned při vytvoření: stránka načtená do
@@ -197,9 +337,193 @@ public class PolyMindWebViewsPlugin extends Plugin {
 
     private class PanelClient extends WebViewClient {
         private final String id;
+        private final boolean popup;
 
-        PanelClient(String id) {
+        PanelClient(String id, boolean popup) {
             this.id = id;
+            this.popup = popup;
+        }
+
+        // Hlavní dokument Google přihlášení načíst přes vlastní
+        // HTTP požadavek bez WebView hlaviček (X-Requested-With,
+        // sec-ch-ua se značkou „Android WebView“). Přesměrování
+        // uvnitř Google auth hostů sledujeme sami a cookies
+        // ukládáme do CookieManageru panelu, takže session zůstane
+        // v aplikaci; přesměrování ven (zpět na AI službu) předáme
+        // WebView meta refreshem, ať finální stránka běží na své
+        // vlastní adrese. POST tělo shouldInterceptRequest nevidí,
+        // proto proxy platí jen pro GET hlavního dokumentu – zbytek
+        // flow kryje přepsaná identita výše. Při jakékoli chybě
+        // vrátíme null a WebView si stránku načte sám.
+        @Override
+        public WebResourceResponse shouldInterceptRequest(
+                WebView view, WebResourceRequest request) {
+            try {
+                Uri uri = request.getUrl();
+                if (!request.isForMainFrame()
+                        || !"GET".equalsIgnoreCase(request.getMethod())
+                        || !isGoogleAuthHost(uri.getHost())) {
+                    return null;
+                }
+                return proxyGoogleAuth(view, request);
+            } catch (Exception e) {
+                nativeLog("oauth-proxy-failed",
+                        id + " " + e.getMessage());
+                return null;
+            }
+        }
+
+        private boolean isGoogleAuthHost(String host) {
+            return host != null && (host.equals("accounts.google.com")
+                    || host.startsWith("accounts.google.")
+                    || host.equals("accounts.youtube.com")
+                    || host.equals("myaccount.google.com"));
+        }
+
+        private WebResourceResponse proxyGoogleAuth(
+                WebView view, WebResourceRequest request) throws Exception {
+            String ua = view.getSettings().getUserAgentString();
+            boolean mobile = ua.contains("Mobile") || ua.contains("Android");
+            Matcher matcher = CHROME_VERSION.matcher(ua);
+            String major = matcher.find()
+                    ? matcher.group(1).split("\\.")[0] : "131";
+            String url = request.getUrl().toString();
+            for (int hop = 0; hop < 10; hop++) {
+                HttpURLConnection conn = (HttpURLConnection)
+                        new URL(url).openConnection();
+                conn.setInstanceFollowRedirects(false);
+                conn.setConnectTimeout(15000);
+                conn.setReadTimeout(20000);
+                for (Map.Entry<String, String> header
+                        : request.getRequestHeaders().entrySet()) {
+                    String name = header.getKey().toLowerCase(Locale.US);
+                    if (name.equals("x-requested-with")
+                            || name.startsWith("sec-ch-ua")
+                            || name.equals("accept-encoding")
+                            || name.equals("cookie")
+                            || name.equals("host")) {
+                        continue;
+                    }
+                    conn.setRequestProperty(header.getKey(), header.getValue());
+                }
+                conn.setRequestProperty("User-Agent", ua);
+                conn.setRequestProperty("Sec-CH-UA",
+                        "\"Chromium\";v=\"" + major
+                        + "\", \"Google Chrome\";v=\"" + major
+                        + "\", \"Not-A.Brand\";v=\"99\"");
+                conn.setRequestProperty("Sec-CH-UA-Mobile",
+                        mobile ? "?1" : "?0");
+                conn.setRequestProperty("Sec-CH-UA-Platform",
+                        mobile ? "\"Android\"" : "\"Linux\"");
+                String cookie = CookieManager.getInstance().getCookie(url);
+                if (cookie != null && !cookie.isEmpty()) {
+                    conn.setRequestProperty("Cookie", cookie);
+                }
+                int status = conn.getResponseCode();
+                // Cookies z odpovědi patří do panelu, ne do hlaviček
+                // WebResourceResponse (ta umí jen jednu hodnotu).
+                Map<String, List<String>> fields = conn.getHeaderFields();
+                for (Map.Entry<String, List<String>> field
+                        : fields.entrySet()) {
+                    if (field.getKey() != null && field.getKey()
+                            .equalsIgnoreCase("Set-Cookie")) {
+                        for (String value : field.getValue()) {
+                            CookieManager.getInstance().setCookie(url, value);
+                        }
+                    }
+                }
+                CookieManager.getInstance().flush();
+                String location = conn.getHeaderField("Location");
+                nativeLog("oauth-proxy", id + " hop=" + hop
+                        + " status=" + status + " host="
+                        + Uri.parse(url).getHost());
+                if (status >= 300 && status < 400 && location != null) {
+                    String target = new URL(new URL(url), location).toString();
+                    conn.disconnect();
+                    if (isGoogleAuthHost(Uri.parse(target).getHost())) {
+                        url = target;
+                        continue;
+                    }
+                    // Ven z Google auth: navigaci musí udělat WebView
+                    // sám, jinak by cílová stránka běžela pod adresou
+                    // accounts.google.com.
+                    String escaped = target.replace("&", "&amp;")
+                            .replace("\"", "&quot;")
+                            .replace("<", "&lt;");
+                    String html = "<html><head><meta charset='utf-8'>"
+                            + "<meta http-equiv='refresh' content='0;url="
+                            + escaped + "'></head><body style='background:"
+                            + "#0b0e17'></body></html>";
+                    Map<String, String> headers = new HashMap<>();
+                    headers.put("Cache-Control", "no-store");
+                    return new WebResourceResponse("text/html", "utf-8",
+                            200, "OK", headers, new ByteArrayInputStream(
+                                    html.getBytes(StandardCharsets.UTF_8)));
+                }
+                InputStream in = status >= 400
+                        ? conn.getErrorStream() : conn.getInputStream();
+                ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+                if (in != null) {
+                    byte[] chunk = new byte[32 * 1024];
+                    int read;
+                    while ((read = in.read(chunk)) > 0) {
+                        buffer.write(chunk, 0, read);
+                    }
+                    in.close();
+                }
+                byte[] body = buffer.toByteArray();
+                String contentType = conn.getContentType();
+                String mime = "text/html";
+                String encoding = "utf-8";
+                if (contentType != null) {
+                    String[] parts = contentType.split(";");
+                    mime = parts[0].trim();
+                    for (String part : parts) {
+                        String trimmed = part.trim().toLowerCase(Locale.US);
+                        if (trimmed.startsWith("charset=")) {
+                            encoding = trimmed.substring(8);
+                        }
+                    }
+                }
+                if (mime.equals("text/html")
+                        && !url.equals(request.getUrl().toString())) {
+                    // Obsah je z finální adresy přesměrování, ale
+                    // WebView ho vidí pod původní; <base> srovná
+                    // relativní odkazy a akce formulářů.
+                    String html = new String(body, StandardCharsets.UTF_8);
+                    String base = "<base href=\""
+                            + url.replace("\"", "&quot;") + "\">";
+                    int head = html.toLowerCase(Locale.US).indexOf("<head");
+                    if (head >= 0) {
+                        int close = html.indexOf('>', head);
+                        if (close >= 0) {
+                            html = html.substring(0, close + 1) + base
+                                    + html.substring(close + 1);
+                            body = html.getBytes(StandardCharsets.UTF_8);
+                        }
+                    }
+                }
+                Map<String, String> headers = new HashMap<>();
+                for (Map.Entry<String, List<String>> field
+                        : fields.entrySet()) {
+                    String name = field.getKey();
+                    if (name == null || field.getValue().isEmpty()) continue;
+                    String lower = name.toLowerCase(Locale.US);
+                    if (lower.equals("set-cookie")
+                            || lower.equals("content-length")
+                            || lower.equals("content-encoding")
+                            || lower.equals("transfer-encoding")
+                            || lower.equals("connection")) {
+                        continue;
+                    }
+                    headers.put(name, field.getValue().get(0));
+                }
+                String reason = conn.getResponseMessage();
+                return new WebResourceResponse(mime, encoding, status,
+                        reason != null && !reason.isEmpty() ? reason : "OK",
+                        headers, new ByteArrayInputStream(body));
+            }
+            return null;
         }
 
         @Override
@@ -221,13 +545,16 @@ public class PolyMindWebViewsPlugin extends Plugin {
 
         @Override
         public void onPageStarted(WebView view, String url, Bitmap favicon) {
-            nativeLog("panel-page-started", id + " " + url);
-            emitNavigation(id, "navigate", url);
+            nativeLog(popup ? "panel-popup-started" : "panel-page-started",
+                    id + " " + url);
+            // Popup navigace nesmí přepsat adresu panelu (obnova
+            // poslední stránky, stav pilulky).
+            if (!popup) emitNavigation(id, "navigate", url);
         }
 
         @Override
         public void doUpdateVisitedHistory(WebView view, String url, boolean isReload) {
-            emitNavigation(id, "in-page", url);
+            if (!popup) emitNavigation(id, "in-page", url);
         }
 
         @Override
@@ -236,7 +563,7 @@ public class PolyMindWebViewsPlugin extends Plugin {
                     id + " " + url + " title=" + view.getTitle()
                             + " progress=" + view.getProgress());
             CookieManager.getInstance().flush();
-            emitNavigation(id, "finish", url);
+            if (!popup) emitNavigation(id, "finish", url);
         }
 
         @Override
@@ -247,7 +574,9 @@ public class PolyMindWebViewsPlugin extends Plugin {
                     + " " + error.getDescription()
                     + " mainFrame=" + request.isForMainFrame());
             if (request.isForMainFrame()) {
-                emitNavigation(id, "fail", request.getUrl().toString());
+                if (!popup) {
+                    emitNavigation(id, "fail", request.getUrl().toString());
+                }
                 String failedUrl = request.getUrl().toString();
                 String html = "<html><body style='background:#0b0e17;color:#e8eaf0;"
                         + "font-family:sans-serif;padding:24px'>"
@@ -272,9 +601,13 @@ public class PolyMindWebViewsPlugin extends Plugin {
         public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
             ViewGroup parent = (ViewGroup) view.getParent();
             if (parent != null) parent.removeView(view);
-            views.remove(id);
+            if (popup) {
+                popups.values().remove(view);
+            } else {
+                views.remove(id);
+                emitNavigation(id, "gone", null);
+            }
             view.destroy();
-            emitNavigation(id, "gone", null);
             return true;
         }
     }
@@ -289,21 +622,56 @@ public class PolyMindWebViewsPlugin extends Plugin {
         @Override
         public boolean onCreateWindow(WebView view, boolean isDialog,
                                       boolean isUserGesture, Message resultMsg) {
-            // Nové okno (přihlášení, externí odkazy) otevřít v témže
-            // panelu, ať se uživatel neztratí mimo aplikaci.
-            WebView temp = new WebView(getActivity());
-            temp.setWebViewClient(new WebViewClient() {
-                @Override
-                public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest request) {
-                    view.loadUrl(request.getUrl().toString());
-                    temp.destroy();
-                    return true;
-                }
-            });
-            WebView.WebViewTransport transport = (WebView.WebViewTransport) resultMsg.obj;
-            transport.setWebView(temp);
+            // OAuth popup musí zůstat uvnitř aplikace jako skutečné
+            // dětské okno nad panelem: sdílí CookieManager (session
+            // po přihlášení zůstane v panelu), zachovává
+            // window.opener/postMessage a window.close() ho zavře
+            // zpět do panelu. Dřív se popup adresa jen načetla do
+            // téhož panelu, čímž se opener vazba ztratila.
+            String ua = view.getSettings().getUserAgentString();
+            WebView child = makePanelWebView(id, ua, true);
+            FrameLayout content = getActivity()
+                    .findViewById(android.R.id.content);
+            FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(
+                    view.getWidth() > 0 ? view.getWidth()
+                            : FrameLayout.LayoutParams.MATCH_PARENT,
+                    view.getHeight() > 0 ? view.getHeight()
+                            : FrameLayout.LayoutParams.MATCH_PARENT);
+            if (view.getLayoutParams() instanceof FrameLayout.LayoutParams) {
+                FrameLayout.LayoutParams panelParams =
+                        (FrameLayout.LayoutParams) view.getLayoutParams();
+                params.leftMargin = panelParams.leftMargin;
+                params.topMargin = panelParams.topMargin;
+            }
+            content.addView(child, params);
+            child.bringToFront();
+            WebView previous = popups.put(id, child);
+            if (previous != null && previous != child) {
+                ViewGroup parent = (ViewGroup) previous.getParent();
+                if (parent != null) parent.removeView(previous);
+                previous.destroy();
+            }
+            nativeLog("panel-popup-open", id);
+            WebView.WebViewTransport transport =
+                    (WebView.WebViewTransport) resultMsg.obj;
+            transport.setWebView(child);
             resultMsg.sendToTarget();
             return true;
+        }
+
+        @Override
+        public void onCloseWindow(WebView window) {
+            ViewGroup parent = (ViewGroup) window.getParent();
+            if (parent != null) parent.removeView(window);
+            popups.values().remove(window);
+            window.destroy();
+            CookieManager.getInstance().flush();
+            nativeLog("panel-popup-close", id);
+            WebView panel = views.get(id);
+            if (panel != null) {
+                panel.bringToFront();
+                emitNavigation(id, "finish", panel.getUrl());
+            }
         }
 
         @Override
@@ -449,6 +817,17 @@ public class PolyMindWebViewsPlugin extends Plugin {
                 params.topMargin = Math.round((float) y * density);
                 view.setLayoutParams(params);
                 view.setVisibility(visible ? View.VISIBLE : View.GONE);
+                WebView popup = popups.get(id);
+                if (popup != null) {
+                    FrameLayout.LayoutParams popupParams =
+                            new FrameLayout.LayoutParams(params.width,
+                                    params.height);
+                    popupParams.leftMargin = params.leftMargin;
+                    popupParams.topMargin = params.topMargin;
+                    popup.setLayoutParams(popupParams);
+                    popup.setVisibility(visible ? View.VISIBLE : View.GONE);
+                    if (visible) popup.bringToFront();
+                }
                 if (visible) {
                     // WebView načtený skrytý se někdy po zobrazení
                     // nepřekreslí (bílá plocha); explicitní resume
@@ -558,10 +937,11 @@ public class PolyMindWebViewsPlugin extends Plugin {
         String userAgent = call.getString("userAgent");
         getActivity().runOnUiThread(() -> {
             for (WebView view : views.values()) {
-                if (userAgent != null && !userAgent.isEmpty()) {
-                    view.getSettings().setUserAgentString(userAgent);
-                }
+                applyBrowserIdentity(view, userAgent);
                 view.reload();
+            }
+            for (WebView popup : popups.values()) {
+                applyBrowserIdentity(popup, userAgent);
             }
             call.resolve();
         });
