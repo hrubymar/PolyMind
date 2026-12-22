@@ -94,6 +94,28 @@
       </div>
     </section>
   </div>
+  <div id="log-backdrop" hidden>
+    <section id="log-dialog" role="dialog" aria-modal="true" aria-labelledby="log-title">
+      <div id="log-head">
+        <h2 id="log-title" data-i18n="logViewerTitle">Diagnostic log</h2>
+        <span class="spacer"></span>
+        <button id="log-close" data-i18n-title="closePanel" title="Close">✕</button>
+      </div>
+      <div id="log-body">
+        <p class="settings-hint" data-i18n="logShareHint">The log contains short excerpts of prompts and answers. Check it before you share or export it.</p>
+        <input id="log-search" type="search" autocomplete="off"
+          autocapitalize="off" spellcheck="false"
+          data-i18n-placeholder="logSearchPlaceholder" placeholder="Search the log…">
+        <pre id="log-content" tabindex="0"></pre>
+        <p class="settings-hint" id="log-viewer-status" role="status" hidden></p>
+        <div id="log-viewer-actions">
+          <button id="log-copy" data-i18n="logCopy">Copy</button>
+          <span class="spacer"></span>
+          <button id="log-share" data-i18n="logShare">Share log</button>
+        </div>
+      </div>
+    </section>
+  </div>
   <div id="settings-backdrop" hidden>
     <section id="settings" role="dialog" aria-modal="true" aria-labelledby="settings-title">
       <div id="settings-head">
@@ -129,6 +151,7 @@
                 <button id="log-show" data-i18n="showLogFolder">Show in folder</button>
               </div>
               <p class="settings-hint" id="log-path"></p>
+              <p class="settings-hint" id="log-status" role="status" hidden></p>
             </div>
           </div>
           <div class="settings-panel" data-section-panel="ai" hidden>

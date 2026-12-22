@@ -25,6 +25,8 @@ public class PolyMindWebViewsPlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "log", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "getLogPath", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "shareLog", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "readLog", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "exportLog", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "openExternal", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "getVersion", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "downloadAndInstall", returnType: CAPPluginReturnPromise),
@@ -305,12 +307,18 @@ public class PolyMindWebViewsPlugin: CAPPlugin, CAPBridgedPlugin {
         call.resolve(["path": logFile().path])
     }
 
-    @objc func shareLog(_ call: CAPPluginCall) {
+    private func ensureLogFile() -> URL {
+        let file = logFile()
+        if !FileManager.default.fileExists(atPath: file.path) {
+            try? "".write(to: file, atomically: true, encoding: .utf8)
+        }
+        return file
+    }
+
+    private func presentLogShareSheet(_ call: CAPPluginCall,
+                                      viaShare: Bool) {
         DispatchQueue.main.async {
-            let file = self.logFile()
-            if !FileManager.default.fileExists(atPath: file.path) {
-                try? "".write(to: file, atomically: true, encoding: .utf8)
-            }
+            let file = self.ensureLogFile()
             guard let host = self.bridge?.viewController else {
                 call.reject("no view controller")
                 return
@@ -322,8 +330,48 @@ public class PolyMindWebViewsPlugin: CAPPlugin, CAPBridgedPlugin {
                 CGRect(x: host.view.bounds.midX, y: host.view.bounds.midY,
                        width: 0, height: 0)
             host.present(sheet, animated: true)
-            call.resolve()
+            if viaShare {
+                // iOS nemá Stažené jako Android; export = share sheet,
+                // kde je „Uložit do Souborů“. UI to uživateli řekne.
+                call.resolve(["path": "", "viaShare": true])
+            } else {
+                call.resolve()
+            }
         }
+    }
+
+    // Obsah logu pro prohlížeč v aplikaci (jen konec, 512 KB).
+    @objc func readLog(_ call: CAPPluginCall) {
+        DispatchQueue.global(qos: .utility).async {
+            let file = self.ensureLogFile()
+            do {
+                let data = try Data(contentsOf: file)
+                let limit = 512 * 1024
+                let truncated = data.count > limit
+                var content = String(
+                    decoding: truncated ? data.suffix(limit) : data,
+                    as: UTF8.self)
+                if truncated, let nl = content.firstIndex(of: "\n") {
+                    content = String(content[content.index(after: nl)...])
+                }
+                call.resolve([
+                    "content": content,
+                    "path": file.path,
+                    "size": data.count,
+                    "truncated": truncated,
+                ])
+            } catch {
+                call.reject("read log failed: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    @objc func shareLog(_ call: CAPPluginCall) {
+        presentLogShareSheet(call, viaShare: false)
+    }
+
+    @objc func exportLog(_ call: CAPPluginCall) {
+        presentLogShareSheet(call, viaShare: true)
     }
 
     @objc func openExternal(_ call: CAPPluginCall) {

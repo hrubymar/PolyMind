@@ -828,16 +828,146 @@ document.querySelectorAll('#settings-nav button').forEach((btn) => {
   });
 });
 window.addEventListener('keydown', (event) => {
-  if (event.key === 'Escape' && !settingsBackdrop.hidden) setSettingsOpen(false);
+  if (event.key !== 'Escape') return;
+  const logBackdrop = document.getElementById('log-backdrop');
+  if (logBackdrop && !logBackdrop.hidden) closeLogViewer();
+  else if (!settingsBackdrop.hidden) setSettingsOpen(false);
 });
 applySettingsSection();
+
+// --- Diagnostický log: tlačítka -------------------------------------------
+// Desktop: otevřít soubor / zobrazit ve složce (Electron bridge).
+// Mobil: „Otevřít log“ zobrazí log přímo v aplikaci (prohlížeč
+// s hledáním, kopírováním a sdílením), druhé tlačítko log exportuje
+// do Stažených (Android) resp. do Souborů přes share sheet (iOS).
+// Dřív obě mobilní tlačítka tiše volala shareLog, který na Androidu
+// padal na FileProvideru (log ve vnitřním úložišti nebyl v povolených
+// cestách) a chyba se spolkla – tlačítka „vůbec nefungovala“.
+const logStatusEl = document.getElementById('log-status');
+const logViewerStatusEl = document.getElementById('log-viewer-status');
+function setLogStatus(el, text) {
+  if (!el) return;
+  el.textContent = text || '';
+  el.hidden = !text;
+}
+function logActionFailed(action, err, el = logStatusEl) {
+  const message = String(err?.message || err || 'unknown error');
+  setLogStatus(el, t('logActionFailed', { error: message }));
+  diag('log-action', { action, ok: false, error: message }, 'error');
+}
+function applyLogLabels() {
+  if (!IS_MOBILE) return;
+  const showBtn = document.getElementById('log-show');
+  if (showBtn) {
+    showBtn.textContent = t(window.PolyMindMobile?.platform === 'ios'
+      ? 'exportLogFiles' : 'exportLogDownloads');
+  }
+}
+applyLogLabels();
+
+let logViewerText = '';
+function renderLogViewer() {
+  const query = document.getElementById('log-search').value.trim()
+    .toLowerCase();
+  const contentEl = document.getElementById('log-content');
+  if (!logViewerText) {
+    contentEl.textContent = t('logEmpty');
+    return;
+  }
+  contentEl.textContent = query
+    ? logViewerText.split('\n')
+      .filter((line) => line.toLowerCase().includes(query)).join('\n')
+    : logViewerText;
+  if (!query) contentEl.scrollTop = contentEl.scrollHeight;
+}
+async function openLogViewer() {
+  const backdrop = document.getElementById('log-backdrop');
+  backdrop.hidden = false;
+  setLogStatus(logViewerStatusEl, '');
+  document.getElementById('log-content').textContent = '…';
+  try {
+    const result = await window.desktop.readLog();
+    logViewerText = result?.content || '';
+    renderLogViewer();
+    if (result?.truncated) {
+      setLogStatus(logViewerStatusEl, t('logTruncated'));
+    }
+    diag('log-action', { action: 'open', ok: true,
+      size: result?.size ?? logViewerText.length });
+  } catch (err) {
+    logViewerText = '';
+    document.getElementById('log-content').textContent = '';
+    logActionFailed('open', err, logViewerStatusEl);
+  }
+}
+function closeLogViewer() {
+  document.getElementById('log-backdrop').hidden = true;
+}
+document.getElementById('log-close')
+  .addEventListener('click', closeLogViewer);
+document.getElementById('log-backdrop')
+  .addEventListener('click', (event) => {
+    if (event.target.id === 'log-backdrop') closeLogViewer();
+  });
+document.getElementById('log-search')
+  .addEventListener('input', renderLogViewer);
+document.getElementById('log-copy')
+  .addEventListener('click', async () => {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(logViewerText);
+      } else {
+        const area = document.createElement('textarea');
+        area.value = logViewerText;
+        document.body.appendChild(area);
+        area.select();
+        document.execCommand('copy');
+        area.remove();
+      }
+      setLogStatus(logViewerStatusEl, t('logCopied'));
+      diag('log-action', { action: 'copy', ok: true });
+    } catch (err) {
+      logActionFailed('copy', err, logViewerStatusEl);
+    }
+  });
+document.getElementById('log-share')
+  .addEventListener('click', async () => {
+    try {
+      await window.desktop.shareLog();
+      setLogStatus(logViewerStatusEl, '');
+      diag('log-action', { action: 'share', ok: true });
+    } catch (err) {
+      logActionFailed('share', err, logViewerStatusEl);
+    }
+  });
+async function exportLog() {
+  setLogStatus(logStatusEl, '');
+  try {
+    const result = await window.desktop.exportLog();
+    setLogStatus(logStatusEl, result?.viaShare
+      ? t('logExportShareHint')
+      : t('logSavedTo', { path: result?.path || 'polymind.log' }));
+    diag('log-action', { action: 'export', ok: true,
+      path: result?.path || null });
+  } catch (err) {
+    logActionFailed('export', err);
+  }
+}
 document.getElementById('log-open')
-  .addEventListener('click', () => window.desktop?.openLog?.());
+  .addEventListener('click', async () => {
+    if (IS_MOBILE) { openLogViewer(); return; }
+    try { await window.desktop?.openLog?.(); }
+    catch (err) { logActionFailed('open', err); }
+  });
 document.getElementById('log-show')
-  .addEventListener('click', () => window.desktop?.showLogFolder?.());
+  .addEventListener('click', async () => {
+    if (IS_MOBILE) { exportLog(); return; }
+    try { await window.desktop?.showLogFolder?.(); }
+    catch (err) { logActionFailed('show-folder', err); }
+  });
 window.desktop?.getLogPath?.().then((logPath) => {
   document.getElementById('log-path').textContent = logPath || '';
-}).catch(() => {});
+}).catch((err) => logActionFailed('path', err));
 const autoRefreshMuseBox = document.getElementById('auto-refresh-muse');
 autoRefreshMuseBox.checked = settings.autoRefreshMuse !== false;
 autoRefreshMuseBox.addEventListener('change', () => {
@@ -977,6 +1107,7 @@ languageSelect.addEventListener('change', () => {
   saveSettings();
   setLocale(settings.language === 'auto' ? detectLocale() : settings.language);
   applyI18n();
+  applyLogLabels();
   renderLanguageOptions();
   renderOrder();
   renderToggles();

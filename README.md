@@ -117,6 +117,9 @@ trimmed to their beginning and end.
 ### 🩺 Diagnostics
 PolyMind writes a diagnostic log (`polymind.log` in the app data folder;
 path and open/reveal buttons are in Settings → General → Diagnostics).
+On mobile the same section opens the log in an in-app viewer with
+search, copy and share, and exports it to Downloads (Android) or
+Files (iOS).
 It records app start, send results for broadcast / relay / Continue,
 captured relay answers and panel errors, rotating at 2 MB — handy when
 something misbehaves and you want to send the log for analysis. It

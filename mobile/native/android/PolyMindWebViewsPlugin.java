@@ -6,6 +6,7 @@ import android.app.AlertDialog;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
+import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageInfo;
@@ -15,7 +16,9 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.Environment;
 import android.os.Message;
+import android.provider.MediaStore;
 import android.provider.Settings;
 import android.view.View;
 import android.view.ViewGroup;
@@ -58,6 +61,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileWriter;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
@@ -1131,18 +1135,64 @@ public class PolyMindWebViewsPlugin extends Plugin {
         call.resolve(result);
     }
 
+    private File ensureLogFile() throws Exception {
+        File file = logFile();
+        if (!file.exists()) {
+            try (FileWriter writer = new FileWriter(file)) {
+                writer.write("");
+            }
+        }
+        return file;
+    }
+
+    // Obsah logu pro prohlížeč v aplikaci. Vrací se jen konec
+    // (512 KB), ať bridge nepřenáší megabajty; truncated říká UI,
+    // že začátek chybí (celý soubor jde sdílet/exportovat).
+    @PluginMethod
+    public void readLog(PluginCall call) {
+        new Thread(() -> {
+            try {
+                File file = ensureLogFile();
+                byte[] bytes = java.nio.file.Files.readAllBytes(file.toPath());
+                int limit = 512 * 1024;
+                boolean truncated = bytes.length > limit;
+                int from = truncated ? bytes.length - limit : 0;
+                String content = new String(bytes, from,
+                        bytes.length - from, StandardCharsets.UTF_8);
+                if (truncated) {
+                    int nl = content.indexOf('\n');
+                    if (nl >= 0) content = content.substring(nl + 1);
+                }
+                JSObject result = new JSObject();
+                result.put("content", content);
+                result.put("path", file.getAbsolutePath());
+                result.put("size", bytes.length);
+                result.put("truncated", truncated);
+                call.resolve(result);
+            } catch (Exception e) {
+                nativeLog("log-action", "read failed: " + e.getMessage());
+                call.reject("read log failed: " + e.getMessage());
+            }
+        }).start();
+    }
+
     @PluginMethod
     public void shareLog(PluginCall call) {
         getActivity().runOnUiThread(() -> {
             try {
-                File file = logFile();
-                if (!file.exists()) {
-                    try (FileWriter writer = new FileWriter(file)) {
-                        writer.write("");
-                    }
-                }
+                // Log leží ve vnitřním úložišti (filesDir), které
+                // výchozí Capacitor file_paths.xml FileProvideru
+                // nepovoluje (jen cache a external) – getUriForFile
+                // proto házelo výjimku a tlačítka logu tiše nic
+                // nedělala. Sdílí se kopie v cache, která povolená je
+                // (prepare-native navíc přidává files-path).
+                File source = ensureLogFile();
+                File shared = new File(getContext().getCacheDir(),
+                        "polymind.log");
+                java.nio.file.Files.copy(source.toPath(), shared.toPath(),
+                        java.nio.file.StandardCopyOption.REPLACE_EXISTING);
                 Uri uri = FileProvider.getUriForFile(getContext(),
-                        getContext().getPackageName() + ".fileprovider", file);
+                        getContext().getPackageName() + ".fileprovider", shared);
                 Intent intent = new Intent(Intent.ACTION_SEND);
                 intent.setType("text/plain");
                 intent.putExtra(Intent.EXTRA_STREAM, uri);
@@ -1152,9 +1202,65 @@ public class PolyMindWebViewsPlugin extends Plugin {
                         Intent.createChooser(intent, "PolyMind log"));
                 call.resolve();
             } catch (Exception e) {
+                nativeLog("log-action", "share failed: " + e.getMessage());
                 call.reject("share log failed: " + e.getMessage());
             }
         });
+    }
+
+    // Export logu do Stažených souborů (mobilní náhrada desktopového
+    // „Zobrazit ve složce“). Android 10+ přes MediaStore bez
+    // oprávnění, starší do app-specific Downloads složky.
+    @PluginMethod
+    public void exportLog(PluginCall call) {
+        new Thread(() -> {
+            try {
+                File source = ensureLogFile();
+                byte[] bytes = java.nio.file.Files.readAllBytes(
+                        source.toPath());
+                String location;
+                if (Build.VERSION.SDK_INT >= 29) {
+                    ContentValues values = new ContentValues();
+                    values.put(MediaStore.Downloads.DISPLAY_NAME,
+                            "polymind.log");
+                    values.put(MediaStore.Downloads.MIME_TYPE, "text/plain");
+                    values.put(MediaStore.Downloads.RELATIVE_PATH,
+                            Environment.DIRECTORY_DOWNLOADS);
+                    values.put(MediaStore.Downloads.IS_PENDING, 1);
+                    Uri uri = getContext().getContentResolver().insert(
+                            MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+                    if (uri == null) {
+                        throw new Exception("MediaStore insert failed");
+                    }
+                    try (OutputStream out = getContext().getContentResolver()
+                            .openOutputStream(uri)) {
+                        if (out == null) {
+                            throw new Exception("cannot open Downloads file");
+                        }
+                        out.write(bytes);
+                    }
+                    values.clear();
+                    values.put(MediaStore.Downloads.IS_PENDING, 0);
+                    getContext().getContentResolver().update(uri, values,
+                            null, null);
+                    location = "Download/polymind.log";
+                } else {
+                    File dir = getContext().getExternalFilesDir(
+                            Environment.DIRECTORY_DOWNLOADS);
+                    if (dir == null) dir = getContext().getFilesDir();
+                    File target = new File(dir, "polymind.log");
+                    java.nio.file.Files.write(target.toPath(), bytes);
+                    location = target.getAbsolutePath();
+                }
+                nativeLog("log-action", "export ok: " + location);
+                JSObject result = new JSObject();
+                result.put("path", location);
+                call.resolve(result);
+            } catch (Exception e) {
+                nativeLog("log-action", "export failed: " + e.getMessage());
+                call.reject("export log failed: " + e.getMessage());
+            }
+        }).start();
     }
 
     @PluginMethod

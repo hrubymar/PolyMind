@@ -34,6 +34,11 @@ function makeWorld({ withBridge = true, platform = 'android',
     }
     if (method === 'getVersion') return { version: '1.4.0' };
     if (method === 'getLogPath') return { path: '/data/polymind.log' };
+    if (method === 'readLog') {
+      return { content: 'radek1\nradek2\n', path: '/data/polymind.log',
+        size: 14, truncated: false };
+    }
+    if (method === 'exportLog') return { path: 'Download/polymind.log' };
     return {};
   };
 
@@ -221,6 +226,21 @@ test('desktop bridge náhrada: verze a log', async () => {
   assert.ok(bridgeLog, 'mobile-bridge log existuje');
   assert.equal(JSON.parse(bridgeLog[1].data).hasRegisterPlugin, false);
   assert.equal(JSON.parse(bridgeLog[1].data).bridgeError, null);
+  // Start aplikace se loguje jako na desktopu.
+  const startLog = calls.find(([name, args]) =>
+    name === 'log' && args.event === 'app-start');
+  assert.ok(startLog, 'app-start log existuje');
+  // Diagnostika: čtení/sdílení/export logu jdou přes plugin
+  // a chyby se nepolykají (dřív tlačítka tiše nic nedělala).
+  assert.equal(await window.desktop.getLogPath(), '/data/polymind.log');
+  const read = await window.desktop.readLog();
+  assert.match(read.content, /radek1/);
+  await window.desktop.shareLog();
+  assert.equal((await window.desktop.exportLog()).path,
+    'Download/polymind.log');
+  for (const method of ['readLog', 'shareLog', 'exportLog']) {
+    assert.ok(calls.some(([name]) => name === method), method);
+  }
 });
 
 test('chybějící bridge: viditelná chyba v panelu, verze z buildu', async () => {
@@ -605,4 +625,52 @@ test('in-app aktualizace Android: oprávnění, ověření APK, instalátor', ()
   const ios = read('mobile', 'native', 'ios',
     'PolyMindWebViewsPlugin.swift');
   assert.match(ios, /name: "installDownloadedUpdate"/);
+});
+
+test('diagnostický log na mobilu: prohlížeč, sdílení, export', () => {
+  const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
+  const read = (...parts) => readFileSync(join(root, ...parts), 'utf8');
+  const plugin = read('mobile', 'native', 'android',
+    'PolyMindWebViewsPlugin.java');
+  const ios = read('mobile', 'native', 'ios',
+    'PolyMindWebViewsPlugin.swift');
+  const prepare = read('mobile', 'scripts', 'prepare-native.mjs');
+  const mobile = read('renderer', 'mobile.js');
+  const renderer = read('renderer', 'renderer.js');
+  const indexHtml = read('renderer', 'index.html');
+
+  // Příčina původní chyby: log ve filesDir, FileProvider bez
+  // files-path. Sdílí se cache kopie a prepare files-path přidává.
+  assert.match(prepare, /files-path/);
+  assert.match(plugin, /getCacheDir\(\),\s*"polymind\.log"/);
+  assert.match(plugin, /public void readLog/);
+  assert.match(plugin, /public void exportLog/);
+  assert.match(plugin, /MediaStore\.Downloads/);
+  assert.match(plugin, /DIRECTORY_DOWNLOADS/);
+
+  // iOS parita metod vč. pluginMethods.
+  for (const method of ['readLog', 'shareLog', 'exportLog']) {
+    assert.match(ios, new RegExp(`name: "${method}"`));
+    assert.match(ios, new RegExp(`func ${method}`));
+  }
+  assert.match(ios, /viaShare/);
+
+  // Bridge chyby propaguje, UI je ukazuje a loguje.
+  assert.match(mobile, /readLog: \(\) => withTimeout\(plugin\.readLog/);
+  assert.doesNotMatch(mobile, /shareLog\(\)\.catch\(\(\) => \{\}\)/);
+  assert.match(renderer, /openLogViewer/);
+  assert.match(renderer, /exportLogDownloads/);
+  assert.match(renderer, /logActionFailed/);
+  assert.match(renderer, /diag\('log-action'/);
+
+  // Prohlížeč logu v HTML: hledání, kopírování, sdílení, varování
+  // o úryvcích promptů před sdílením.
+  for (const id of ['log-backdrop', 'log-search', 'log-content',
+    'log-copy', 'log-share', 'log-status']) {
+    assert.ok(indexHtml.includes(`id="${id}"`), id);
+  }
+  assert.match(indexHtml, /logShareHint/);
+  // Mobilní overlay/back: prohlížeč schová nativní panely a Zpět
+  // ho zavře.
+  assert.match(mobile, /log-backdrop/);
 });

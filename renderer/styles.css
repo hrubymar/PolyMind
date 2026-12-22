@@ -739,6 +739,61 @@ webview { display: flex; width: 100%; height: 100%; min-height: 0; border: 0; ba
   border-color: transparent; color: #fff; font-weight: 650;
 }
 body.mobile #link-dialog { width: 94vw; }
+
+/* Prohlížeč diagnostického logu (mobil; desktop otevírá soubor) */
+#log-backdrop {
+  position: fixed; inset: 0; z-index: 57;
+  display: flex; align-items: center; justify-content: center;
+  background: rgba(4, 6, 12, .62); backdrop-filter: blur(3px);
+}
+#log-backdrop[hidden] { display: none; }
+#log-dialog {
+  display: flex; flex-direction: column;
+  width: min(860px, 96vw); height: min(760px, 94vh);
+  background: linear-gradient(180deg, #151a2c, #0e1119);
+  border: 1px solid #2a3150; border-radius: 18px;
+  box-shadow: 0 24px 70px -12px rgba(0, 0, 0, .75),
+    0 0 0 1px rgba(124, 58, 237, .25);
+  overflow: hidden;
+}
+#log-head {
+  display: flex; align-items: center; gap: 10px;
+  padding: 14px 18px; border-bottom: 1px solid #232838;
+}
+#log-head h2 { margin: 0; font-size: 16px; font-weight: 700; }
+#log-body {
+  flex: 1; min-height: 0; padding: 14px 18px;
+  display: flex; flex-direction: column; gap: 10px;
+}
+#log-body .settings-hint { margin: 0; }
+#log-search {
+  width: 100%; box-sizing: border-box;
+  padding: 11px 13px; border-radius: 12px;
+  border: 1px solid #2a3150; background: rgba(255, 255, 255, .05);
+  color: #e8eaf0; font-size: 15px;
+}
+#log-content {
+  flex: 1; min-height: 0; margin: 0; overflow: auto;
+  padding: 12px; border-radius: 12px;
+  border: 1px solid #232838; background: rgba(0, 0, 0, .35);
+  color: #c9d1e3; font: 12px/1.55 ui-monospace, SFMono-Regular, Menlo, monospace;
+  white-space: pre-wrap; word-break: break-word;
+  -webkit-overflow-scrolling: touch; user-select: text;
+}
+#log-viewer-actions { display: flex; align-items: center; gap: 10px; }
+#log-viewer-actions button { padding: 10px 18px; border-radius: 999px; }
+#log-share {
+  background: linear-gradient(90deg, #2563eb, #7c3aed);
+  border-color: transparent; color: #fff; font-weight: 650;
+}
+#log-status, #log-viewer-status { word-break: break-word; }
+body.mobile #log-dialog {
+  width: 100vw; height: 100dvh; border-radius: 0; border: none;
+}
+body.mobile #log-head { padding-top: calc(14px + env(safe-area-inset-top)); }
+body.mobile #log-body { padding-bottom: calc(14px + env(safe-area-inset-bottom)); }
+body.mobile #log-search { font-size: 16px; }
+body.mobile #log-viewer-actions button { padding: 12px 18px; }
 body.mobile #link-input { font-size: 16px; }
 body.mobile #link-actions button { padding: 12px 18px; }
 

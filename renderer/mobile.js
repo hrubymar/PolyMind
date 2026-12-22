@@ -111,6 +111,11 @@
       : null);
   window.PolyMindMobileError = bridgeError;
   plugin.log({
+    event: 'app-start',
+    data: JSON.stringify({ version: bakedVersion, platform }),
+    level: 'info',
+  }).catch(() => {});
+  plugin.log({
     event: 'mobile-bridge',
     data: JSON.stringify({
       platform,
@@ -410,10 +415,12 @@
     const settings = document.getElementById('settings-backdrop');
     const arbiter = document.getElementById('arbiter-backdrop');
     const link = document.getElementById('link-backdrop');
+    const logViewer = document.getElementById('log-backdrop');
     const column = document.getElementById('polymind-column');
     if (settings && !settings.hidden) return true;
     if (arbiter && !arbiter.hidden) return true;
     if (link && !link.hidden) return true;
+    if (logViewer && !logViewer.hidden) return true;
     if (column && !column.hidden) return true;
     if (document.querySelector('.continue-wrap:focus-within')) return true;
     return false;
@@ -508,8 +515,11 @@
     const settings = document.getElementById('settings-backdrop');
     const arbiter = document.getElementById('arbiter-backdrop');
     const link = document.getElementById('link-backdrop');
+    const logViewer = document.getElementById('log-backdrop');
     const column = document.getElementById('polymind-column');
-    if (link && !link.hidden) {
+    if (logViewer && !logViewer.hidden) {
+      document.getElementById('log-close')?.click();
+    } else if (link && !link.hidden) {
       document.getElementById('link-close')?.click();
     } else if (settings && !settings.hidden) {
       document.getElementById('settings-close')?.click();
@@ -577,9 +587,17 @@
         level: level || 'info' }).catch(() => {});
     },
     getLogPath: () => plugin.getLogPath()
-      .then((r) => r.path).catch(() => ''),
-    openLog: () => { plugin.shareLog().catch(() => {}); },
-    showLogFolder: () => { plugin.shareLog().catch(() => {}); },
+      .then((r) => r.path),
+    // Diagnostický log na mobilu: prohlížeč v aplikaci (readLog),
+    // sdílení souboru přes systémový share sheet (shareLog) a export
+    // do Stažených/Souborů (exportLog). Chyby se propagují do UI –
+    // dřív se tu tiše spolkly a tlačítka vypadala, že nic nedělají.
+    readLog: () => withTimeout(plugin.readLog(), 10000, 'Čtení logu'),
+    shareLog: () => withTimeout(plugin.shareLog(), 15000, 'Sdílení logu'),
+    exportLog: () => withTimeout(plugin.exportLog(), 15000, 'Export logu'),
+    openLog: () => withTimeout(plugin.shareLog(), 15000, 'Sdílení logu'),
+    showLogFolder: () =>
+      withTimeout(plugin.exportLog(), 15000, 'Export logu'),
     onToggleService: () => {},
     onTogglePolymind: () => {},
     onUpdateStatus: (cb) => { updateStatusCallback = cb; },

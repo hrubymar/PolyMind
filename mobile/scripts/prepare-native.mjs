@@ -113,6 +113,16 @@ if (platform === 'android') {
             </intent-filter>`],
   ]);
 
+  // FileProvider: log leží ve vnitřním úložišti (filesDir), ale
+  // výchozí Capacitor file_paths.xml povoluje jen cache a external –
+  // sdílení logu proto padalo na „Failed to find configured root“.
+  patch(join(mobileRoot, 'android', 'app', 'src', 'main', 'res', 'xml',
+    'file_paths.xml'), [
+    ['<cache-path name="my_cache_images" path="." />',
+     '<cache-path name="my_cache_images" path="." />\n' +
+     '    <files-path name="my_files" path="." />'],
+  ]);
+
   const gradleFile = join(mobileRoot, 'android', 'app', 'build.gradle');
   // androidx.webkit: přepis client hints metadat, document-start
   // skript a allow-list X-Requested-With hlavičky v pluginu
