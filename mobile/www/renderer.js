@@ -36,7 +36,7 @@ const visible = loadState('visible', DEFAULT_VISIBLE);
 const lastUrls = loadState('lastUrls', {});
 // Domény, jejichž stránky si panel pamatuje pro příští spuštění.
 const SERVICE_HOSTS = {
-  grok: ['grok.com'], muse: ['muse.ai'], cursor: ['cursor.com'],
+  grok: ['grok.com'], muse: ['muse.ai'], cursor: ['cursor.com', 'cursor.sh'],
   claude: ['claude.ai'], chatgpt: ['chatgpt.com'], kimi: ['kimi.ai', 'kimi.com'],
   deepseek: ['deepseek.com'], gemini: ['gemini.google.com'],
   copilot: ['copilot.microsoft.com'], github: ['github.com'],
@@ -182,6 +182,7 @@ function createPane(svc) {
       <button data-act="forward" title="${t('forward')}">→</button>
       <button data-act="reload" title="${t('reload')}">⟳</button>
       <button data-act="home" title="${t('home')}">⌂</button>
+      <button data-act="link" title="${t('openLink')}" aria-label="${t('openLink')}"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg></button>
       <button data-act="close" class="pane-close" title="${t('closePanel')}">✕</button>
     </div>`;
   const initialUrl = isRememberedUrl(svc, lastUrls[svc.id])
@@ -255,6 +256,7 @@ function createPane(svc) {
       if (act === 'forward' && view.canGoForward()) view.goForward();
       if (act === 'reload') view.reload();
       if (act === 'home') view.loadURL(svc.home);
+      if (act === 'link') openLinkDialog(svc);
       if (act === 'close') closePane(svc);
     });
   });
@@ -521,6 +523,135 @@ function onShowToggle(svc, checked) {
     visible[svc.id] = checked;
   }
   applyVisible();
+}
+
+// --- Otevřít odkaz v panelu (magic link z e-mailu) ------------------------
+// Cursor a další AI posílají přihlašovací odkaz e-mailem a vyžadují
+// otevřít ho ve stejném prohlížeči. Panel nemá adresní řádek, takže
+// odkaz jde vložit tlačítkem v hlavičce panelu; na Androidu ho navíc
+// intent filter umí poslat z e-mailu přímo sem (openExternalLink).
+
+const linkBackdrop = document.getElementById('link-backdrop');
+const linkTitle = document.getElementById('link-title');
+const linkInput = document.getElementById('link-input');
+const linkError = document.getElementById('link-error');
+let linkService = null;
+
+async function readClipboardLink() {
+  try {
+    if (!navigator.clipboard?.readText) return null;
+    const text = await navigator.clipboard.readText();
+    return window.PolyMindLink.normalizeOpenUrl(text) ? text.trim() : null;
+  } catch {
+    // Schránka bez oprávnění (mobilní WebView) – pole zůstane
+    // prázdné a uživatel vloží ručně / tlačítkem Vložit.
+    return null;
+  }
+}
+
+async function openLinkDialog(svc) {
+  linkService = svc;
+  linkTitle.textContent = t('openLinkTitle', { name: svc.name });
+  linkError.hidden = true;
+  linkInput.value = '';
+  linkBackdrop.hidden = false;
+  if (IS_MOBILE) window.PolyMindMobile.syncBounds();
+  // Předvyplnit ze schránky, když to platforma dovolí bez
+  // otravných oprávnění (klik na tlačítko je uživatelské gesto).
+  const clipboard = await readClipboardLink();
+  if (clipboard && !linkBackdrop.hidden && !linkInput.value) {
+    linkInput.value = clipboard;
+  }
+  linkInput.focus();
+  linkInput.select();
+}
+
+function closeLinkDialog() {
+  linkBackdrop.hidden = true;
+  linkService = null;
+  if (IS_MOBILE) window.PolyMindMobile.syncBounds();
+}
+
+function confirmLinkDialog() {
+  const url = window.PolyMindLink.normalizeOpenUrl(linkInput.value);
+  if (!url || !linkService) {
+    linkError.textContent = t('openLinkInvalid');
+    linkError.hidden = false;
+    linkInput.focus();
+    return;
+  }
+  const svc = linkService;
+  closeLinkDialog();
+  diag('open-link', { id: svc.id, host: new URL(url).hostname });
+  const view = ensurePane(svc);
+  if (view) view.loadURL(url);
+}
+
+document.getElementById('link-close').addEventListener('click', closeLinkDialog);
+document.getElementById('link-cancel').addEventListener('click', closeLinkDialog);
+document.getElementById('link-open').addEventListener('click', confirmLinkDialog);
+document.getElementById('link-paste').addEventListener('click', async () => {
+  const clipboard = await readClipboardLink();
+  if (clipboard) {
+    linkInput.value = clipboard;
+    linkError.hidden = true;
+  }
+  linkInput.focus();
+});
+linkBackdrop.addEventListener('click', (event) => {
+  if (event.target === linkBackdrop) closeLinkDialog();
+});
+linkInput.addEventListener('keydown', (event) => {
+  if (event.key === 'Enter') confirmLinkDialog();
+  if (event.key === 'Escape') closeLinkDialog();
+});
+
+// Odkaz zvenku (Android intent „Otevřít v PolyMind“ z e-mailu):
+// nasměrovat do panelu podle domény, neznámou doménu do aktuálního
+// panelu. Cílový panel se ukáže (na mobilu jako aktivní tab).
+function openExternalLink(rawUrl) {
+  const url = window.PolyMindLink.normalizeOpenUrl(rawUrl);
+  if (!url) return;
+  const targetId = window.PolyMindLink.serviceIdForUrl(SERVICE_HOSTS, url);
+  let svc = SERVICES.find((s) => s.id === targetId) || null;
+  if (!svc) {
+    svc = SERVICES.find((s) => s.id === mobileActiveId && isShown(s)) ||
+      SERVICES.find((s) => isShown(s)) ||
+      SERVICES.find((s) => s.ai && isEnabled(s));
+  }
+  if (!svc) return;
+  if (!isEnabled(svc)) {
+    // Uživatel odkaz výslovně otevřel v PolyMind – panel povolit.
+    settings.enabled[svc.id] = true;
+    saveSettings();
+    renderOrder();
+    renderToggles();
+  }
+  diag('open-link-external',
+    { id: svc.id, host: new URL(url).hostname, routed: !!targetId });
+  const existed = !!panes[svc.id];
+  if (settings.pillBehavior === 'tabs') {
+    onShowToggle(svc, true);
+  } else {
+    fullService = null;
+    visible[svc.id] = true;
+    showOnMobile(svc);
+    applyVisible();
+  }
+  const view = ensurePane(svc);
+  if (!view) return;
+  if (existed) {
+    view.loadURL(url);
+  } else if (IS_MOBILE) {
+    view.loadURL(url);
+  } else {
+    // Čerstvě vytvořený desktop webview ještě není dom-ready;
+    // loadURL by hodilo chybu, src atribut funguje vždy.
+    view.setAttribute('src', url);
+  }
+}
+if (IS_MOBILE && window.PolyMindMobile.onOpenLink) {
+  window.PolyMindMobile.onOpenLink(openExternalLink);
 }
 
 // --- Zaškrtávátka ---------------------------------------------------------

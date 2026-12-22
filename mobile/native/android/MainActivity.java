@@ -14,6 +14,10 @@ public class MainActivity extends BridgeActivity {
     protected void onCreate(Bundle savedInstanceState) {
         registerPlugin(PolyMindWebViewsPlugin.class);
         super.onCreate(savedInstanceState);
+        // Odkaz z e-mailu („Otevřít v PolyMind“, magic link):
+        // předat pluginu, JS vrstva ho nasměruje do panelu podle
+        // domény. Studený start i běhící aplikace (onNewIntent).
+        PolyMindWebViewsPlugin.handleOpenIntent(getIntent());
         EdgeToEdge.enable(this);
         // Zpět nejdřív nabídnout JS vrstvě (zavřít overlay, historie
         // panelu); ta případně zavolá exitApp.
@@ -26,6 +30,13 @@ public class MainActivity extends BridgeActivity {
                 }
             }
         });
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        PolyMindWebViewsPlugin.handleOpenIntent(intent);
     }
 
     @Override

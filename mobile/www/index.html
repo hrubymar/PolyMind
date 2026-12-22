@@ -72,6 +72,28 @@
       <div id="arbiter-results-body"></div>
     </section>
   </div>
+  <div id="link-backdrop" hidden>
+    <section id="link-dialog" role="dialog" aria-modal="true" aria-labelledby="link-title">
+      <div id="link-head">
+        <h2 id="link-title">Open link</h2>
+        <span class="spacer"></span>
+        <button id="link-close" data-i18n-title="closePanel" title="Close">✕</button>
+      </div>
+      <div id="link-body">
+        <p class="settings-hint" data-i18n="openLinkHint">Paste a link from an e-mail (e.g. a sign-in magic link). It opens in this panel, in the same browser where sign-in started.</p>
+        <input id="link-input" type="url" inputmode="url" autocomplete="off"
+          autocapitalize="off" spellcheck="false"
+          data-i18n-placeholder="openLinkPlaceholder" placeholder="Paste the link here…">
+        <p id="link-error" role="alert" hidden></p>
+        <div id="link-actions">
+          <button id="link-paste" data-i18n="openLinkPaste">Paste</button>
+          <span class="spacer"></span>
+          <button id="link-cancel" data-i18n="openLinkCancel">Cancel</button>
+          <button id="link-open" data-i18n="openLinkOpen">Open</button>
+        </div>
+      </div>
+    </section>
+  </div>
   <div id="settings-backdrop" hidden>
     <section id="settings" role="dialog" aria-modal="true" aria-labelledby="settings-title">
       <div id="settings-head">
@@ -222,6 +244,7 @@
   <script src="i18n.js"></script>
   <script src="version.js"></script>
   <script src="mobile.js"></script>
+  <script src="link.js"></script>
   <script src="renderer.js"></script>
 </body>
 </html>

@@ -108,6 +108,16 @@ public class PolyMindWebViewsPlugin extends Plugin {
     @Override
     public void load() {
         instance = this;
+        // Odkaz z intentu, který dorazil před načtením pluginu
+        // (studený start z e-mailu): poslat jako retained event,
+        // Capacitor ho doručí, až si JS vrstva přidá listener.
+        // Právě jednou – magic link token může být jednorázový.
+        if (pendingOpenLink != null) {
+            JSObject event = new JSObject();
+            event.put("url", pendingOpenLink);
+            pendingOpenLink = null;
+            notifyListeners("openLink", event, true);
+        }
     }
 
     // --- Most pro výsledky eval -------------------------------------------
@@ -826,6 +836,33 @@ public class PolyMindWebViewsPlugin extends Plugin {
         if (instance == null) return false;
         instance.notifyListeners("backButton", new JSObject());
         return true;
+    }
+
+    // Odkaz zvenku (intent „Otevřít v PolyMind“ z e-mailu, magic
+    // link přihlášení). Doručuje se právě jednou jako retained
+    // event: při studeném startu JS vrstva ještě nemusí poslouchat
+    // a Capacitor event podrží, dokud si nepřidá listener.
+    private static String pendingOpenLink;
+
+    public static void handleOpenIntent(Intent intent) {
+        if (intent == null || !Intent.ACTION_VIEW.equals(intent.getAction())) {
+            return;
+        }
+        Uri data = intent.getData();
+        if (data == null) return;
+        String scheme = data.getScheme();
+        if (!"http".equals(scheme) && !"https".equals(scheme)) return;
+        String url = data.toString();
+        if (instance != null) {
+            JSObject event = new JSObject();
+            event.put("url", url);
+            instance.notifyListeners("openLink", event, true);
+            instance.nativeLog("open-link-intent",
+                    String.valueOf(data.getHost()));
+        } else {
+            // Plugin ještě není načtený; load() odkaz pošle dál.
+            pendingOpenLink = url;
+        }
     }
 
     @PluginMethod

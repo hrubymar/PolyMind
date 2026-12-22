@@ -89,6 +89,28 @@ if (platform === 'android') {
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />`],
     ['android:launchMode="singleTask"',
      'android:launchMode="singleTask"\n            android:windowSoftInputMode="adjustResize"'],
+    // Odkaz z e-mailu („Otevřít v PolyMind“): magic link
+    // přihlášení musí doběhnout ve stejném prohlížeči/panelu, kde
+    // začalo. Intent filter pro http/https nabídne PolyMind ve
+    // výběru aplikace; MainActivity URL předá pluginu a JS vrstva
+    // ji nasměruje do panelu podle domény (neznámá doména ->
+    // aktuální panel). Na iOS cizí domény přes universal links
+    // otevřít nejdou, tam zůstává vložení odkazu v panelu.
+    [`<intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>`,
+     `<intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="http" />
+                <data android:scheme="https" />
+            </intent-filter>`],
   ]);
 
   const gradleFile = join(mobileRoot, 'android', 'app', 'build.gradle');

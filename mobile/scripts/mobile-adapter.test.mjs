@@ -376,3 +376,88 @@ test('nativní pluginy: popup pozadí panelu nejde dopředu', () => {
   assert.match(swift, /front\s*\n?\s*\? self\.zFrontPopup : self\.zBackgroundPopup/);
   assert.match(swift, /panelId == frontId/);
 });
+
+test('otevřít odkaz: validace URL a směrování podle domény', () => {
+  // Magic link z e-mailu (Cursor): odkaz se vkládá do panelu, kde
+  // přihlášení začalo, nebo ho Android intent nasměruje podle
+  // domény. Čisté helpery z renderer/link.js.
+  const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
+  const linkJs = readFileSync(join(root, 'renderer', 'link.js'), 'utf8');
+  const sandbox = { window: {}, module: { exports: {} }, URL };
+  vm.runInNewContext(linkJs, sandbox);
+  const { normalizeOpenUrl, serviceIdForUrl } = sandbox.module.exports;
+  assert.equal(typeof normalizeOpenUrl, 'function');
+  assert.equal(typeof sandbox.window.PolyMindLink.normalizeOpenUrl, 'function');
+
+  // Platné odkazy, vč. zkopírovaného celého e-mailu a bez schématu.
+  assert.equal(
+    normalizeOpenUrl('https://cursor.com/loginDeepControl?code=abc'),
+    'https://cursor.com/loginDeepControl?code=abc');
+  assert.equal(
+    normalizeOpenUrl('Klikni sem: https://auth.cursor.com/magic?token=xyz.'),
+    'https://auth.cursor.com/magic?token=xyz');
+  assert.equal(normalizeOpenUrl('(https://claude.ai/login)'),
+    'https://claude.ai/login');
+  assert.equal(normalizeOpenUrl('cursor.com/login'),
+    'https://cursor.com/login');
+  assert.equal(normalizeOpenUrl('//chatgpt.com/auth'),
+    'https://chatgpt.com/auth');
+  assert.equal(normalizeOpenUrl('http://localhost:3000/callback'),
+    'http://localhost:3000/callback');
+
+  // Neplatné / nebezpečné vstupy se odmítnou.
+  for (const bad of ['', '   ', 'žádný odkaz', 'javascript:alert(1)',
+                     'data:text/html,hi', 'file:///etc/passwd',
+                     'mailto:a@b.cz', 'intent://cursor.com#Intent;end',
+                     'https://', 'https://bez-tecky/login']) {
+    assert.equal(normalizeOpenUrl(bad), null, `odmítnout: ${bad}`);
+  }
+
+  const hosts = {
+    grok: ['grok.com'], cursor: ['cursor.com', 'cursor.sh'],
+    claude: ['claude.ai'], github: ['github.com'],
+    azure: ['dev.azure.com', 'visualstudio.com'],
+  };
+  assert.equal(serviceIdForUrl(hosts, 'https://cursor.com/login'), 'cursor');
+  assert.equal(serviceIdForUrl(hosts, 'https://auth.cursor.com/magic'),
+    'cursor');
+  assert.equal(serviceIdForUrl(hosts, 'https://www.claude.ai/login'),
+    'claude');
+  assert.equal(serviceIdForUrl(hosts, 'https://github.com/login'), 'github');
+  assert.equal(serviceIdForUrl(hosts, 'https://dev.azure.com/org'), 'azure');
+  // Neznámá doména -> null, volající použije aktuální panel.
+  assert.equal(serviceIdForUrl(hosts, 'https://example.com/login'), null);
+  assert.equal(serviceIdForUrl(hosts, 'https://notcursor.com/login'), null);
+  assert.equal(serviceIdForUrl(hosts, 'nesmysl'), null);
+});
+
+test('otevřít odkaz: dialog, tlačítko a Android intent filter', () => {
+  const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
+  const read = (...parts) => readFileSync(join(root, ...parts), 'utf8');
+  const indexHtml = read('renderer', 'index.html');
+  assert.match(indexHtml, /id="link-backdrop"/);
+  assert.match(indexHtml, /id="link-input"/);
+  assert.ok(indexHtml.indexOf('link.js') < indexHtml.indexOf('renderer.js'),
+    'link.js se načítá před renderer.js');
+  const renderer = read('renderer', 'renderer.js');
+  assert.match(renderer, /data-act="link"/);
+  assert.match(renderer, /function openLinkDialog/);
+  assert.match(renderer, /function openExternalLink/);
+  const mobile = read('renderer', 'mobile.js');
+  assert.match(mobile, /link-backdrop/, 'dialog je overlay i pro mobil');
+  assert.match(mobile, /addListener\('openLink'/);
+  // Android: intent filter v generovaném manifestu + předání URL.
+  const prepare = read('mobile', 'scripts', 'prepare-native.mjs');
+  assert.match(prepare, /android\.intent\.action\.VIEW/);
+  assert.match(prepare, /android\.intent\.category\.BROWSABLE/);
+  assert.match(prepare, /android:scheme="https"/);
+  const mainActivity = read('mobile', 'native', 'android', 'MainActivity.java');
+  assert.match(mainActivity, /handleOpenIntent\(getIntent\(\)\)/);
+  assert.match(mainActivity, /onNewIntent/);
+  const plugin = read('mobile', 'native', 'android',
+    'PolyMindWebViewsPlugin.java');
+  assert.match(plugin, /notifyListeners\("openLink", event, true\)/,
+    'retained event: odkaz dorazí právě jednou i ze studeného startu');
+  // sync-www musí link.js kopírovat do mobilního buildu.
+  assert.match(read('mobile', 'scripts', 'sync-www.mjs'), /'link\.js'/);
+});

@@ -409,9 +409,11 @@
   function overlayOpen() {
     const settings = document.getElementById('settings-backdrop');
     const arbiter = document.getElementById('arbiter-backdrop');
+    const link = document.getElementById('link-backdrop');
     const column = document.getElementById('polymind-column');
     if (settings && !settings.hidden) return true;
     if (arbiter && !arbiter.hidden) return true;
+    if (link && !link.hidden) return true;
     if (column && !column.hidden) return true;
     if (document.querySelector('.continue-wrap:focus-within')) return true;
     return false;
@@ -505,8 +507,11 @@
   plugin.addListener('backButton', () => {
     const settings = document.getElementById('settings-backdrop');
     const arbiter = document.getElementById('arbiter-backdrop');
+    const link = document.getElementById('link-backdrop');
     const column = document.getElementById('polymind-column');
-    if (settings && !settings.hidden) {
+    if (link && !link.hidden) {
+      document.getElementById('link-close')?.click();
+    } else if (settings && !settings.hidden) {
       document.getElementById('settings-close')?.click();
     } else if (arbiter && !arbiter.hidden) {
       document.getElementById('arbiter-results-close')?.click();
@@ -670,5 +675,32 @@
     });
   }
 
-  window.PolyMindMobile = { createView, syncBounds, platform };
+  // --- Odkaz zvenku (Android intent „Otevřít v PolyMind“) -------------
+  // Magic link z e-mailu: MainActivity předá URL pluginu, ten ji
+  // pošle sem. Při studeném startu může odkaz dorazit dřív, než
+  // renderer zaregistruje handler – proto fronta + dotaz na
+  // pending odkaz po startu. Na iOS cizí domény přes universal
+  // links otevřít nejdou, tam zůstává vložení odkazu v panelu.
+  let openLinkHandler = null;
+  let pendingOpenLink = null;
+  function deliverOpenLink(url) {
+    if (!url) return;
+    if (openLinkHandler) openLinkHandler(url);
+    else pendingOpenLink = url;
+  }
+  function onOpenLink(handler) {
+    openLinkHandler = handler;
+    if (pendingOpenLink) {
+      const url = pendingOpenLink;
+      pendingOpenLink = null;
+      handler(url);
+    }
+  }
+  // Nativní strana posílá retained event, takže odkaz ze studeného
+  // startu dorazí právě jednou, až se tenhle listener přidá.
+  plugin.addListener('openLink', (data) => {
+    deliverOpenLink(data?.url);
+  }).catch(() => {});
+
+  window.PolyMindMobile = { createView, syncBounds, platform, onOpenLink };
 })();

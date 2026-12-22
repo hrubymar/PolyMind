@@ -700,6 +700,46 @@ webview { display: flex; width: 100%; height: 100%; min-height: 0; border: 0; ba
 .arbiter-summary { line-height: 1.55; }
 .arbiter-summary p { margin: 8px 0; }
 
+/* Otevřít odkaz v panelu (magic link z e-mailu) */
+#link-backdrop {
+  position: fixed; inset: 0; z-index: 56;
+  display: flex; align-items: center; justify-content: center;
+  background: rgba(4, 6, 12, .62); backdrop-filter: blur(3px);
+}
+#link-backdrop[hidden] { display: none; }
+#link-dialog {
+  display: flex; flex-direction: column;
+  width: min(560px, 94vw);
+  background: linear-gradient(180deg, #151a2c, #0e1119);
+  border: 1px solid #2a3150; border-radius: 18px;
+  box-shadow: 0 24px 70px -12px rgba(0, 0, 0, .75),
+    0 0 0 1px rgba(124, 58, 237, .25);
+  overflow: hidden;
+}
+#link-head {
+  display: flex; align-items: center; gap: 10px;
+  padding: 14px 18px; border-bottom: 1px solid #232838;
+}
+#link-head h2 { margin: 0; font-size: 16px; font-weight: 700; }
+#link-body { padding: 16px 18px; display: flex; flex-direction: column; gap: 12px; }
+#link-body .settings-hint { margin: 0; }
+#link-input {
+  width: 100%; box-sizing: border-box;
+  padding: 11px 13px; border-radius: 12px;
+  border: 1px solid #2a3150; background: rgba(255, 255, 255, .05);
+  color: #e8eaf0; font-size: 15px;
+}
+#link-error { margin: 0; color: #fca5a5; font-size: 13px; }
+#link-actions { display: flex; align-items: center; gap: 10px; }
+#link-actions button { padding: 10px 18px; border-radius: 999px; }
+#link-open {
+  background: linear-gradient(90deg, #2563eb, #7c3aed);
+  border-color: transparent; color: #fff; font-weight: 650;
+}
+body.mobile #link-dialog { width: 94vw; }
+body.mobile #link-input { font-size: 16px; }
+body.mobile #link-actions button { padding: 12px 18px; }
+
 /* --- Mobilní aplikace (Android/iOS, body.mobile z mobile.js) ------------ */
 /* Jeden panel přes celou plochu, pilulky posuvné v jednom řádku,
    composer a nastavení jako celoobrazovkové overlaye. Nativní WebView
