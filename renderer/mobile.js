@@ -340,6 +340,19 @@
     }
     return 0;
   };
+  let pendingUpdate = null;
+  let updateStatusCallback = null;
+  plugin.addListener('updateStatus', (data) => {
+    if (updateStatusCallback) {
+      updateStatusCallback({
+        phase: data.phase,
+        latest: data.latest,
+        params: { latest: data.latest, percent: data.percent,
+          error: data.error },
+      });
+    }
+  }).catch(() => {});
+
   window.desktop = {
     getVersion: () => plugin.getVersion()
       .then((r) => r.version).catch(() => ''),
@@ -359,7 +372,7 @@
     showLogFolder: () => { plugin.shareLog().catch(() => {}); },
     onToggleService: () => {},
     onTogglePolymind: () => {},
-    onUpdateStatus: () => {},
+    onUpdateStatus: (cb) => { updateStatusCallback = cb; },
     usageTooltipShow: () => {},
     usageTooltipHide: () => {},
     restartForUpdate: () => {},
@@ -369,10 +382,28 @@
       }).catch(() => {});
     },
     installUpdate: async () => {
+      // Android: APK se stáhne a otevře systémový instalátor
+      // (instalaci pak potvrdí uživatel, tiše to nejde).
+      // iOS: IPA se takhle nainstalovat nedá, otevře se release.
+      if (platform === 'android' && pendingUpdate?.assetUrl) {
+        try {
+          await plugin.downloadAndInstall({
+            url: pendingUpdate.assetUrl,
+            version: pendingUpdate.latest,
+          });
+          return { phase: 'downloading',
+            latest: pendingUpdate.latest,
+            params: { latest: pendingUpdate.latest, percent: 0 } };
+        } catch (err) {
+          return { phase: 'error',
+            params: { error: String(err?.message || err) } };
+        }
+      }
       plugin.openExternal({
-        url: 'https://github.com/hrubymar/PolyMind/releases',
+        url: pendingUpdate?.releaseUrl ||
+          'https://github.com/hrubymar/PolyMind/releases',
       }).catch(() => {});
-      return { phase: 'available-manual' };
+      return { phase: 'manual-platform' };
     },
     checkForUpdates: async () => {
       try {
@@ -384,11 +415,20 @@
         const release = await response.json();
         const latest = String(release.tag_name || '').replace(/^v/, '');
         if (latest && compareVersions(latest, version) > 0) {
-          return {
-            phase: 'available-manual',
+          const suffix = platform === 'ios'
+            ? '-ios-unsigned.ipa' : '-android.apk';
+          const asset = (release.assets || []).find(
+            (a) => String(a.name || '').endsWith(suffix));
+          pendingUpdate = {
             latest,
             releaseUrl: release.html_url,
-            params: { version: latest },
+            assetUrl: asset?.browser_download_url || null,
+          };
+          return {
+            phase: 'available',
+            latest,
+            releaseUrl: release.html_url,
+            params: { latest, version },
           };
         }
         return { phase: 'up-to-date', params: { version } };

@@ -2572,6 +2572,8 @@ let updateDismissedFor = null;
 
 window.desktop?.getVersion().then((v) => {
   document.getElementById('app-version').textContent = v;
+  const badge = document.getElementById('toolbar-version');
+  if (badge && v) badge.textContent = `v${v}`;
 }).catch(() => {});
 
 function formatUpdateMessage(status) {
@@ -2645,6 +2647,18 @@ async function runUpdateAction() {
 }
 updateAction.addEventListener('click', runUpdateAction);
 updateInstallBtn.addEventListener('click', runUpdateAction);
+
+// Mobil nemá main proces, který by aktualizace hlídal jako desktop,
+// proto se nová verze kontroluje sama po startu a pak každých 6 hodin;
+// banner se ukáže stejně jako na desktopu.
+if (IS_MOBILE) {
+  const autoCheck = async () => {
+    const status = await window.desktop?.checkForUpdates();
+    if (status && status.phase === 'available') renderUpdate(status);
+  };
+  setTimeout(autoCheck, 3000);
+  setInterval(autoCheck, 6 * 60 * 60 * 1000);
+}
 
 updateDismiss.addEventListener('click', () => {
   updateDismissedFor = updateState?.latest || null;

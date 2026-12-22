@@ -15,6 +15,7 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.Message;
+import android.provider.Settings;
 import android.view.View;
 import android.view.ViewGroup;
 import android.webkit.CookieManager;
@@ -687,6 +688,94 @@ public class PolyMindWebViewsPlugin extends Plugin {
         JSObject result = new JSObject();
         result.put("version", version != null ? version : "");
         call.resolve(result);
+    }
+
+    // Stažení nového APK z GitHub Release a otevření systémového
+    // instalátoru. Tichá instalace bez potvrzení uživatele na
+    // Androidu nejde; oprávnění instalovat z téhle aplikace si
+    // systém vyžádá sám, případně pošleme uživatele do nastavení.
+    @PluginMethod
+    public void downloadAndInstall(PluginCall call) {
+        String url = call.getString("url");
+        String version = call.getString("version", "");
+        if (url == null || !url.startsWith("https://github.com/")) {
+            call.reject("invalid update url");
+            return;
+        }
+        call.resolve();
+        new Thread(() -> {
+            try {
+                java.net.HttpURLConnection conn = (java.net.HttpURLConnection)
+                        new java.net.URL(url).openConnection();
+                conn.setInstanceFollowRedirects(true);
+                conn.setRequestProperty("User-Agent", "PolyMind");
+                int total = conn.getContentLength();
+                File apk = new File(getContext().getCacheDir(),
+                        "polymind-update.apk");
+                try (java.io.InputStream in = conn.getInputStream();
+                     java.io.FileOutputStream out =
+                             new java.io.FileOutputStream(apk)) {
+                    byte[] buffer = new byte[64 * 1024];
+                    long done = 0;
+                    int lastPercent = -1;
+                    int read;
+                    while ((read = in.read(buffer)) > 0) {
+                        out.write(buffer, 0, read);
+                        done += read;
+                        if (total > 0) {
+                            int percent = (int) (done * 100 / total);
+                            if (percent >= lastPercent + 5) {
+                                lastPercent = percent;
+                                emitUpdateStatus("downloading", version,
+                                        percent, null);
+                            }
+                        }
+                    }
+                }
+                nativeLog("update-downloaded", version + " " + apk.length());
+                getActivity().runOnUiThread(() -> {
+                    try {
+                        if (Build.VERSION.SDK_INT >= 26
+                                && !getContext().getPackageManager()
+                                        .canRequestPackageInstalls()) {
+                            Intent settings = new Intent(
+                                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                    Uri.parse("package:"
+                                            + getContext().getPackageName()));
+                            getActivity().startActivity(settings);
+                            emitUpdateStatus("manual-finish", version, 100, null);
+                            return;
+                        }
+                        Uri uri = FileProvider.getUriForFile(getContext(),
+                                getContext().getPackageName() + ".fileprovider",
+                                apk);
+                        Intent intent = new Intent(Intent.ACTION_VIEW);
+                        intent.setDataAndType(uri,
+                                "application/vnd.android.package-archive");
+                        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+                                | Intent.FLAG_ACTIVITY_NEW_TASK);
+                        getActivity().startActivity(intent);
+                        emitUpdateStatus("manual-finish", version, 100, null);
+                    } catch (Exception e) {
+                        emitUpdateStatus("error", version, 0, e.getMessage());
+                    }
+                });
+            } catch (Exception e) {
+                nativeLog("update-download-failed",
+                        version + " " + e.getMessage());
+                emitUpdateStatus("error", version, 0, e.getMessage());
+            }
+        }).start();
+    }
+
+    private void emitUpdateStatus(String phase, String version,
+            int percent, String error) {
+        JSObject data = new JSObject();
+        data.put("phase", phase);
+        data.put("latest", version);
+        data.put("percent", percent);
+        if (error != null) data.put("error", error);
+        notifyListeners("updateStatus", data);
     }
 
     @PluginMethod
