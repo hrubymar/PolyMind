@@ -18,6 +18,7 @@ import { inflateSync, deflateSync } from 'node:zlib';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { syncWww } from './sync-www.mjs';
+import { applySigningConfig } from './signing.mjs';
 
 const platform = process.argv[2];
 if (!['android', 'ios'].includes(platform)) {
@@ -410,45 +411,14 @@ ${backupExcludes}
   // instalovat přes předchozí verzi bez odinstalace (a ztráty
   // přihlášení). Bez secretů se použije výchozí debug keystore,
   // který se v CI generuje pokaždé nový.
-  const keystore = process.env.POLYMIND_ANDROID_KEYSTORE_PATH;
-  if (keystore) {
-    const missing = ['POLYMIND_ANDROID_KEYSTORE_PASSWORD',
-      'POLYMIND_ANDROID_KEY_ALIAS', 'POLYMIND_ANDROID_KEY_PASSWORD']
-      .filter((name) => !process.env[name]);
-    if (missing.length) {
-      console.error(`Chybí signing secrety: ${missing.join(', ')}`);
-      process.exit(1);
-    }
-    const esc = (v) => String(v || '').replace(/\\/g, '\\\\').replace(/"/g, '\\"');
-    const gradle = readFileSync(gradleFile, 'utf8');
-    if (gradle.includes('signingConfigs {')) {
-      // Opakovaný prepare / změna secretů: přepsat hodnoty,
-      // ne přidat druhý signingConfigs blok.
-      patchRegex(gradleFile, [
-        [/storeFile file\("[^"]*"\)/,
-         `storeFile file("${esc(keystore)}")`],
-        [/storePassword (?:"[^"]*"|System\.getenv\("[^"]*"\))/,
-         'storePassword System.getenv("POLYMIND_ANDROID_KEYSTORE_PASSWORD")'],
-        [/keyAlias "[^"]*"/,
-         `keyAlias "${esc(process.env.POLYMIND_ANDROID_KEY_ALIAS)}"`],
-        [/keyPassword (?:"[^"]*"|System\.getenv\("[^"]*"\))/,
-         'keyPassword System.getenv("POLYMIND_ANDROID_KEY_PASSWORD")'],
-      ]);
-    } else {
-      patch(gradleFile, [
-        ['    buildTypes {',
-         `    signingConfigs {
-        debug {
-            storeFile file("${esc(keystore)}")
-            storePassword System.getenv("POLYMIND_ANDROID_KEYSTORE_PASSWORD")
-            keyAlias "${esc(process.env.POLYMIND_ANDROID_KEY_ALIAS)}"
-            keyPassword System.getenv("POLYMIND_ANDROID_KEY_PASSWORD")
-        }
-    }
-    buildTypes {`],
-      ]);
-    }
+  const signing = applySigningConfig(
+    readFileSync(gradleFile, 'utf8'), process.env);
+  if (signing.applied) {
+    writeFileSync(gradleFile, signing.text);
     console.log('Podpis: stabilní keystore z POLYMIND_ANDROID_KEYSTORE_PATH');
+  } else if (signing.missing.length) {
+    console.warn(`Signing secrety chybí (${signing.missing.join(', ')}), ` +
+      'použije se výchozí debug podpis');
   }
 
   const densities = { mdpi: 48, hdpi: 72, xhdpi: 96, xxhdpi: 144, xxxhdpi: 192 };

@@ -46,7 +46,7 @@
     "start": "electron .",
     "test": "node --test \"scripts/*.test.mjs\" \"mobile/scripts/mobile-adapter.test.mjs\""
   },
-  "version": "1.5.19",
+  "version": "1.5.20",
   "homepage": "https://github.com/hrubymar/PolyMind",
   "engines": {
     "node": ">=26"
