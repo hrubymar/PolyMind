@@ -12,17 +12,26 @@ const SERVICES = [
   { id: 'deepseek', name: 'DeepSeek', ai: true, color: '#4d6bfe', home: 'https://chat.deepseek.com/', newChat: 'https://chat.deepseek.com/' },
   { id: 'gemini', name: 'Gemini', ai: true, color: '#4796e3', home: 'https://gemini.google.com/app', newChat: 'https://gemini.google.com/app' },
   // copilot.microsoft.com dnes přesměrovává na copilot.com.
-  // Nepřihlášenému ukáže marketingovou stránku „Sign into Copilot“
-  // a na mobilu místo Sign in tlačítka jen „Download the app“
-  // (CTA se přepíná podle mobilní detekce stránky, ne podle UA
-  // serveru) – chat tam není. signInUrl je přímý přihlašovací
-  // vstup jako u Azure: status poll na něj nepřihlášený panel
-  // z landing stránky přesměruje a po přihlášení se vrátí chat.
+  // Kořen copilot.com nepřihlášenému ukáže marketingovou stránku
+  // „Sign into Copilot“ a na mobilu místo Sign in tlačítka jen
+  // „Download the app“ – chat tam není a login s ru=%2F se po
+  // přihlášení vracel právě na tuhle landing stránku (smyčka
+  // landing -> login -> landing, Martin 1.5.11–1.5.13 „pořád
+  // shop“). Vstup je proto /chats: ověřeno curl 2026-12-22 –
+  // desktop UA dostane 302 na login?ru=%2Fchats a po přihlášení
+  // chat, mobilní UA stránku „Microsoft 365 Copilot - Sign in“
+  // bez Download CTA. signInUrl míří stejně na ru=%2Fchats.
   { id: 'copilot', name: 'Copilot', ai: true, color: '#38bdf8',
-    home: 'https://copilot.com/', newChat: 'https://copilot.com/',
-    signInUrl: 'https://copilot.com/login?ru=%2F',
+    home: 'https://copilot.com/chats',
+    newChat: 'https://copilot.com/chats',
+    signInUrl: 'https://copilot.com/login?ru=%2Fchats',
     signInRedirectHosts: ['copilot.microsoft.com',
-      'www.microsoft.com', 'microsoft.com'] },
+      'www.microsoft.com', 'microsoft.com', 'go.microsoft.com'],
+    // Microsoft po OAuth mobilní zařízení posílá do appstore
+    // (office-appstore-direct, log 2026-12-22 22:20) místo chatu:
+    // Copilot panel má vždy desktop identitu bez ohledu na
+    // přepínač desktopového webu.
+    forceDesktopSite: true },
   { id: 'github', name: 'GitHub', ai: false, color: '#f0f6fc', home: 'https://github.com/' },
   // Přímo přihlašovací vstup Azure DevOps: nepřihlášeného pošle na
   // Microsoft login a po přihlášení vrátí na https://dev.azure.com/
@@ -50,7 +59,8 @@ const SERVICE_HOSTS = {
   grok: ['grok.com'], muse: ['muse.ai'], cursor: ['cursor.com', 'cursor.sh'],
   claude: ['claude.ai'], chatgpt: ['chatgpt.com'], kimi: ['kimi.ai', 'kimi.com'],
   deepseek: ['deepseek.com'], gemini: ['gemini.google.com'],
-  copilot: ['copilot.com', 'copilot.microsoft.com'], github: ['github.com'],
+  copilot: ['copilot.com', 'copilot.microsoft.com',
+    'm365.cloud.microsoft'], github: ['github.com'],
   azure: ['dev.azure.com', 'visualstudio.com'],
 };
 function isRememberedUrl(svc, url) {
@@ -178,6 +188,7 @@ const sendBoxes = {};
 const authState = {}; // id -> { state, reason }
 const statusPollTimers = {};
 const signInRedirectAt = {}; // id -> čas posledního přesměrování na login
+const signInRedirectHistory = {}; // id -> časy přesměrování (ochrana smyčky)
 const signInDecisionLog = {}; // id -> poslední zalogované rozhodnutí
 // Domeček/nová konverzace služby se signInUrl (Copilot): dokud
 // není jistě přihlášený (nebo guest chat s composerem), vede
@@ -875,7 +886,9 @@ document.querySelectorAll('#settings-nav button').forEach((btn) => {
 window.addEventListener('keydown', (event) => {
   if (event.key !== 'Escape') return;
   const logBackdrop = document.getElementById('log-backdrop');
-  if (logBackdrop && !logBackdrop.hidden) closeLogViewer();
+  const summaryBackdrop = document.getElementById('summary-backdrop');
+  if (summaryBackdrop && !summaryBackdrop.hidden) closeLogSummary();
+  else if (logBackdrop && !logBackdrop.hidden) closeLogViewer();
   else if (!settingsBackdrop.hidden) setSettingsOpen(false);
 });
 applySettingsSection();
@@ -1009,6 +1022,110 @@ document.getElementById('log-show')
     if (IS_MOBILE) { exportLog(); return; }
     try { await window.desktop?.showLogFolder?.(); }
     catch (err) { logActionFailed('show-folder', err); }
+  });
+// Diagnostický souhrn: časová osa odesílání a zachycení odpovědí
+// sestavená lokálně z logu (renderer/logsummary.js). Bez textů
+// promptů a odpovědí, nic se neodesílá automaticky — uživatel si
+// souhrn zkopíruje a pošle sám. Zdroj je stejný readLog jako
+// prohlížeč logu na mobilu; na desktopu ho nově poskytuje main.js.
+let summaryText = '';
+const summaryStatusEl = document.getElementById('summary-status');
+function summaryLabels() {
+  return {
+    title: t('logSummaryTitle'),
+    noEvents: t('sumNoEvents'),
+    appStart: t('sumAppStart'),
+    relayStart: t('sumRelayStart'),
+    relayDone: t('sumRelayDone'),
+    relayCancelled: t('sumRelayCancelled'),
+    relayFailed: t('sumRelayFailed'),
+    arbiterStart: t('sumArbiterStart'),
+    arbiterDone: t('sumArbiterDone'),
+    arbiterCancelled: t('sumArbiterCancelled'),
+    arbiterBlocked: t('sumArbiterBlocked'),
+    arbiterFailed: t('sumArbiterFailed'),
+    turn: t('sumTurn'),
+    round: t('sumRounds'),
+    step: t('sumStep'),
+    sendOk: t('sumSent'),
+    sendFailed: t('sumSendFailed'),
+    injectFailed: t('sumFillFailed'),
+    capture: t('sumCapture'),
+    captureFailed: t('sumCaptureFailed'),
+    headingOnly: t('sumHeadingOnly'),
+    blocks: t('sumBlocks'),
+    chars: t('sumChars'),
+    wait: t('sumWait'),
+    promptChars: t('sumPrompt'),
+    topicChars: t('sumTopic'),
+    taskChars: t('sumTask'),
+    handover: t('sumHandover'),
+    stuck: t('sumStuck'),
+    stuckTurn: t('sumTurn'),
+    omitted: t('sumOmitted'),
+    truncated: t('sumTruncated'),
+    styleChain: t('sumChain'),
+    styleDebate: t('sumDebate'),
+  };
+}
+async function openLogSummary() {
+  const backdrop = document.getElementById('summary-backdrop');
+  backdrop.hidden = false;
+  setLogStatus(summaryStatusEl, '');
+  document.getElementById('summary-content').textContent = '…';
+  try {
+    if (!window.PolyMindLogSummary?.buildLogSummary) {
+      throw new Error('logsummary.js se nenačetl');
+    }
+    if (!window.desktop?.readLog) {
+      throw new Error('čtení logu není na této platformě dostupné');
+    }
+    const result = await window.desktop.readLog();
+    const names = Object.fromEntries(
+      SERVICES.map((svc) => [svc.id, svc.name]));
+    summaryText = window.PolyMindLogSummary.buildLogSummary(
+      result?.content || '',
+      { labels: summaryLabels(), names,
+        truncated: !!result?.truncated });
+    document.getElementById('summary-content').textContent = summaryText;
+    diag('log-action', { action: 'summary', ok: true,
+      size: result?.size ?? (result?.content || '').length,
+      summaryLength: summaryText.length });
+  } catch (err) {
+    summaryText = '';
+    document.getElementById('summary-content').textContent = '';
+    logActionFailed('summary', err, summaryStatusEl);
+  }
+}
+function closeLogSummary() {
+  document.getElementById('summary-backdrop').hidden = true;
+}
+document.getElementById('log-summary')
+  .addEventListener('click', openLogSummary);
+document.getElementById('summary-close')
+  .addEventListener('click', closeLogSummary);
+document.getElementById('summary-backdrop')
+  .addEventListener('click', (event) => {
+    if (event.target.id === 'summary-backdrop') closeLogSummary();
+  });
+document.getElementById('summary-copy')
+  .addEventListener('click', async () => {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(summaryText);
+      } else {
+        const area = document.createElement('textarea');
+        area.value = summaryText;
+        document.body.appendChild(area);
+        area.select();
+        document.execCommand('copy');
+        area.remove();
+      }
+      setLogStatus(summaryStatusEl, t('logCopied'));
+      diag('log-action', { action: 'summary-copy', ok: true });
+    } catch (err) {
+      logActionFailed('summary-copy', err, summaryStatusEl);
+    }
   });
 window.desktop?.getLogPath?.().then((logPath) => {
   document.getElementById('log-path').textContent = logPath || '';
@@ -3235,10 +3352,20 @@ async function pollPanelStatus(svc, forceSignIn = false) {
     } catch { /* bez URL */ }
     const visiblePane = panes[svc.id] &&
       !panes[svc.id].classList.contains('hidden');
-    const cooldown = Date.now() - (signInRedirectAt[svc.id] || 0) <
-      (forceSignIn ? 10000 : 5 * 60 * 1000);
+    // Cooldown nesmí panel uvěznit na landing stránce: dřív
+    // 5 minut po login redirectu, který se vrátil na „Download
+    // the app“, nešlo znovu přesměrovat a zbýval jen shop.
+    // Teď krátký cooldown + strop 3 přesměrování za 10 minut;
+    // po jeho překročení se to ukáže uživateli, ne tiše visí.
+    const now = Date.now();
+    const history = (signInRedirectHistory[svc.id] || [])
+      .filter((at) => now - at < 10 * 60 * 1000);
+    signInRedirectHistory[svc.id] = history;
+    const cooldown = now - (signInRedirectAt[svc.id] || 0) <
+      (forceSignIn ? 10000 : 60 * 1000);
     const outcome = !decision.url ? decision.decision
       : !visiblePane ? 'pane-hidden'
+      : history.length >= 3 ? 'redirect-loop'
       : cooldown ? 'cooldown' : 'redirect';
     const logKey = [host, path, auth.state, auth.reason, outcome]
       .join('|');
@@ -3248,13 +3375,24 @@ async function pollPanelStatus(svc, forceSignIn = false) {
         path, state: auth.state, reason: auth.reason,
         decision: outcome, force: !!forceSignIn });
     }
+    if (outcome === 'redirect-loop') {
+      statusEl.textContent = currentLocale === 'cs'
+        ? `${svc.name}: přihlášení se vrací na stránku bez chatu – ` +
+          'pošli mi log z Nastavení → Obecné → Diagnostika.'
+        : `${svc.name}: sign-in keeps returning to a page without ` +
+          'chat – send the log from Settings → General → Diagnostics.';
+    }
     if (outcome === 'redirect') {
       signInRedirectAt[svc.id] = Date.now();
+      history.push(signInRedirectAt[svc.id]);
       diag('signin-redirect', { service: svc.id, reason: auth.reason,
         host, path });
       views[svc.id].loadURL(decision.url);
     }
-    if (auth.state === 'in') signInRedirectAt[svc.id] = 0;
+    if (auth.state === 'in') {
+      signInRedirectAt[svc.id] = 0;
+      signInRedirectHistory[svc.id] = [];
+    }
     if (!svc.ai) return; // dev panely: jen přihlášení, ne tečka stavu
     const entry = panelState[svc.id];
     if (data.generating) setPanelState(svc, 'generating');

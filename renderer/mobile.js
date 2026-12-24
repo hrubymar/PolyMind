@@ -199,6 +199,11 @@
   const desktopSite = () =>
     localStorage.getItem('mobileDesktopSite') !== '0';
   const userAgent = () => (desktopSite() ? DESKTOP_UA : MOBILE_UA);
+  // Služba s forceDesktopSite (Copilot) má desktop identitu
+  // vždy: Microsoft mobilní zařízení po přihlášení posílá do
+  // appstore místo chatu.
+  const userAgentFor = (svc) =>
+    (svc.forceDesktopSite ? DESKTOP_UA : userAgent());
 
   const adapters = new Map(); // id -> adapter
   let activeId = null;
@@ -277,7 +282,10 @@
         adapter.createPromise = withTimeout(plugin.create({
           id: svc.id,
           url: adapter.currentUrl,
-          userAgent: userAgent(),
+          userAgent: userAgentFor(svc),
+          forceDesktopSite: !!svc.forceDesktopSite,
+          // Nativní blokace obchodu panel vrátí sem (Copilot).
+          signInUrl: svc.signInUrl || '',
         }), 15000, `Vytvoření panelu ${svc.name}`).then(() => {
           adapter.created = true;
           adapter.nextCreateRetryAt = 0;
@@ -630,9 +638,13 @@
             } catch { /* stažený soubor zmizel: stáhnout znovu */ }
           }
           await plugin.downloadAndInstall({
-            url: pendingUpdate.assetUrl,
+            // API adresa assetu + Accept octet-stream: přímá
+            // browser_download_url na telefonu vracela ~43 kB
+            // HTML místo APK (log 2026-12-22). Velikost jako
+            // text, Capacitor getLong číslo z JS ztrácel (0).
+            url: pendingUpdate.assetApiUrl || pendingUpdate.assetUrl,
             version: pendingUpdate.latest,
-            size: pendingUpdate.assetSize || 0,
+            size: String(pendingUpdate.assetSize || 0),
           });
           return { phase: 'downloading',
             latest: pendingUpdate.latest,
@@ -668,6 +680,7 @@
             latest,
             releaseUrl: release.html_url,
             assetUrl: asset?.browser_download_url || null,
+            assetApiUrl: asset?.url || null,
             // Velikost assetu: nativní strana proti ní ověří,
             // že se APK stáhlo celé, než spustí instalátor.
             assetSize: asset?.size || 0,
@@ -715,7 +728,8 @@
     box.checked = desktopSite();
     box.addEventListener('change', () => {
       localStorage.setItem('mobileDesktopSite', box.checked ? '1' : '0');
-      plugin.setUserAgent({ userAgent: userAgent() }).catch(() => {});
+      plugin.setUserAgent({ userAgent: userAgent(),
+        desktopUserAgent: DESKTOP_UA }).catch(() => {});
     });
   }
 

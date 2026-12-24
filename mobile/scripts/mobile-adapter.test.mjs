@@ -530,27 +530,27 @@ test('detekce přihlášení: klasifikace signálů a skrytí tlačítka odkazu'
 
   // Přesměrování na přímý login vstup: jen nepřihlášená landing
   // stránka v kořeni domény, ne chat/konverzace/login stránka.
-  const copilot = { id: 'copilot', home: 'https://copilot.com/',
-    signInUrl: 'https://copilot.com/login?ru=%2F',
+  const copilot = { id: 'copilot', home: 'https://copilot.com/chats',
+    signInUrl: 'https://copilot.com/login?ru=%2Fchats',
     signInRedirectHosts: ['copilot.microsoft.com',
       'www.microsoft.com', 'microsoft.com'] };
   const out = { state: 'out', reason: 'app-download-landing' };
   assert.equal(signInRedirectUrl(copilot, out,
     { downloadApp: true, url: 'https://copilot.com/' }),
-    'https://copilot.com/login?ru=%2F');
+    'https://copilot.com/login?ru=%2Fchats');
   // Obnovená marketingová URL z minula (přesně Martinův případ
   // 1.5.11): copilot.microsoft.com i microsoft.com landing se
   // přesměrují na login, dřív podmínka host+kořen tiše selhala.
   assert.equal(signInRedirectUrl(copilot, out,
     { url: 'https://copilot.microsoft.com/' }),
-    'https://copilot.com/login?ru=%2F');
+    'https://copilot.com/login?ru=%2Fchats');
   assert.equal(signInRedirectUrl(copilot, out,
     { downloadApp: true,
       url: 'https://www.microsoft.com/cs-cz/microsoft-copilot' }),
-    'https://copilot.com/login?ru=%2F');
+    'https://copilot.com/login?ru=%2Fchats');
   assert.equal(signInRedirectUrl(copilot, out,
     { url: 'https://www.microsoft.com/en-us/copilot' }),
-    'https://copilot.com/login?ru=%2F');
+    'https://copilot.com/login?ru=%2Fchats');
   assert.equal(isMarketingUrl(copilot,
     'https://copilot.microsoft.com/'), true);
   assert.equal(isMarketingUrl(copilot,
@@ -561,7 +561,8 @@ test('detekce přihlášení: klasifikace signálů a skrytí tlačítka odkazu'
     'app-download-landing');
   assert.equal(signInRedirectDecision(copilot, { state: 'in' },
     { composer: true, account: true,
-      url: 'https://copilot.com/' }).decision, 'auth-in');
+      url: 'https://copilot.com/' }).decision, 'composer-present',
+    'přihlášený chat s composerem se nepřesměrovává');
   assert.equal(signInRedirectDecision(copilot, out,
     { url: 'https://login.microsoftonline.com/common/oauth2' })
     .decision, 'already-login');
@@ -571,8 +572,31 @@ test('detekce přihlášení: klasifikace signálů a skrytí tlačítka odkazu'
     { composer: true, url: 'https://copilot.com/' }), null,
     'guest chat s composerem se na login nenutí');
   assert.equal(signInRedirectUrl(copilot, out,
-    { url: 'https://copilot.com/login?ru=%2F' }), null,
+    { url: 'https://copilot.com/login?ru=%2Fchats' }), null,
     'z login stránky se znovu nepřesměrovává');
+  // Návrat z OAuth na landingv2 se nepamatuje a přesměruje se;
+  // panel v obchodě (serverový redirect) se vrací na login
+  // bez ohledu na auth stav.
+  assert.equal(isMarketingUrl(copilot,
+    'https://copilot.com/landingv2'), true);
+  assert.equal(isMarketingUrl(copilot,
+    'https://copilot.com/chats'), false);
+  assert.equal(signInRedirectDecision(copilot, { state: 'in' },
+    { url: 'https://play.google.com/store/apps/details?id=x' })
+    .decision, 'app-store');
+  assert.equal(signInRedirectUrl(copilot, { state: 'unknown' },
+    { url: 'https://apps.apple.com/app/id1' }),
+    'https://copilot.com/login?ru=%2Fchats');
+  // Log 2026-12-22 22:20: Microsoft po OAuth poslal panel na
+  // office-appstore-direct, auth unknown/no-signal – i tak se
+  // musí vrátit na přihlašovací vstup, ne zůstat v shopu.
+  assert.equal(isMarketingUrl(copilot,
+    'https://www.microsoft.com/cs-CZ/microsoft-365/office-appstore-direct?ocid=m365_app_qrcode'),
+    true);
+  assert.equal(signInRedirectDecision(copilot,
+    { state: 'unknown', reason: 'no-signal' },
+    { url: 'https://www.microsoft.com/cs-CZ/microsoft-365/office-appstore-direct' })
+    .decision, 'marketing-url');
   assert.equal(signInRedirectUrl(copilot, out,
     { url: 'https://copilot.com/chats/abc' }), null);
   assert.equal(signInRedirectUrl({ id: 'claude' }, out,
@@ -595,10 +619,12 @@ test('detekce přihlášení: klasifikace signálů a skrytí tlačítka odkazu'
   assert.match(renderer, /diag[(]'auth-state'/);
   // Copilot: nová doména, přímý login vstup a přesměrování
   // z landing stránky (jinak na mobilu jen „Download the app“).
-  assert.match(renderer, /home: 'https:\/\/copilot\.com\/'/);
   assert.match(renderer,
-    /signInUrl: 'https:\/\/copilot\.com\/login\?ru=%2F'/);
-  assert.match(renderer, /copilot: \['copilot\.com', 'copilot\.microsoft\.com'\]/);
+    /home: 'https:\/\/copilot\.com\/chats'/);
+  assert.match(renderer,
+    /signInUrl: 'https:\/\/copilot\.com\/login\?ru=%2Fchats'/);
+  assert.match(renderer, /m365\.cloud\.microsoft/);
+  assert.match(renderer, /redirect-loop/);
   assert.match(renderer, /signInRedirectDecision/);
   assert.match(renderer, /signin-redirect-decision/);
   assert.match(renderer, /restored-marketing-url/);
@@ -618,11 +644,29 @@ test('detekce přihlášení: klasifikace signálů a skrytí tlačítka odkazu'
   assert.equal(isAppStoreUrl('https://copilot.com/'), false);
   assert.match(read('nav.js'), /isAppStoreUrl/);
   assert.match(read('main.js'), /will-navigate/);
+  // Serverový redirect na obchod: desktop will-redirect,
+  // Android onPageStarted, iOS navigationResponse – všechny
+  // vrací panel na přihlašovací vstup, ne jen blokují klik.
+  assert.match(read('main.js'), /will-redirect/);
   assert.match(read('main.js'), /panel-store-blocked/);
-  assert.match(read('mobile', 'native', 'android',
-    'PolyMindWebViewsPlugin.java'), /panel-store-blocked/);
-  assert.match(read('mobile', 'native', 'ios',
-    'PolyMindWebViewsPlugin.swift'), /panel-store-blocked/);
+  const androidPlugin = read('mobile', 'native', 'android',
+    'PolyMindWebViewsPlugin.java');
+  assert.match(androidPlugin, /panel-store-blocked/);
+  assert.match(androidPlugin, /recoverFromStore/);
+  assert.match(androidPlugin, /page-started/);
+  assert.match(androidPlugin, /signInUrls/);
+  assert.match(androidPlugin, /forceDesktopIds/);
+  assert.match(androidPlugin, /maxTouchPoints/);
+  assert.match(androidPlugin, /"intercept"/);
+  assert.match(renderer, /forceDesktopSite: true/);
+  const iosPlugin = read('mobile', 'native', 'ios',
+    'PolyMindWebViewsPlugin.swift');
+  assert.match(iosPlugin, /panel-store-blocked/);
+  assert.match(iosPlugin, /recoverFromStore/);
+  assert.match(iosPlugin, /navigationResponse/);
+  assert.match(iosPlugin, /forceDesktopIds/);
+  assert.match(iosPlugin, /maxTouchPoints/);
+  assert.match(read('renderer', 'mobile.js'), /signInUrl: svc\.signInUrl/);
   assert.match(renderer, /diag[(]'signin-redirect'/);
   assert.match(renderer, /downloadApp/);
   assert.ok(read('renderer', 'styles.css')
@@ -661,6 +705,12 @@ test('in-app aktualizace Android: oprávnění, ověření APK, instalátor', ()
   assert.match(plugin, /getPackageArchiveInfo/);
   assert.match(plugin, /update-install/);
   assert.match(mobile, /assetSize/);
+  // Stažení přes GitHub API asset (přímá URL vracela HTML)
+  // a velikost jako text (getLong číslo z JS ztrácel).
+  assert.match(mobile, /assetApiUrl/);
+  assert.match(mobile, /size: String\(pendingUpdate\.assetSize/);
+  assert.match(plugin, /application\/octet-stream/);
+  assert.match(plugin, /api\.github\.com/);
   assert.match(mobile, /installDownloadedUpdate/);
   assert.match(mobile, /'update-install'/);
 

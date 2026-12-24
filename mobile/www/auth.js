@@ -90,6 +90,12 @@
         return false;
       }
       return path === '/' || path === '' ||
+        // Návrat z OAuth (redirect_uri copilot.com/landingv2)
+        // ani jiná landing cesta se nepamatuje/obnovuje.
+        /(^|\/)landing(v\d+)?(\/|$)/.test(path) ||
+        // Microsoft po OAuth mobil pošle na stažení aplikace
+        // (office-appstore-direct) místo chatu – marketing.
+        /appstore|app-store|download-app|get-the-app/.test(path) ||
         /(^|\/)(microsoft-)?copilot(\/|$)/.test(path) ||
         /^\/[a-z]{2}(-[a-z]{2})?\/?$/.test(path);
     } catch { return false; }
@@ -102,14 +108,33 @@
   // (jen host copilot.com + cesta /) na telefonu nezabrala:
   // obnovená URL byla copilot.microsoft.com / microsoft.com
   // marketing a podmínka tiše vrátila null.
+  const STORE_HOSTS = ['play.google.com', 'apps.apple.com',
+    'itunes.apple.com'];
+  function isStoreUrl(url) {
+    const text = String(url || '').trim();
+    if (/^(market|itms-apps|itms):/i.test(text)) return true;
+    if (/^intent:/i.test(text) &&
+        /market|play\.google\.com|com\.android\.vending/i.test(text)) {
+      return true;
+    }
+    try {
+      const parsed = new URL(text);
+      return STORE_HOSTS.some((host) => parsed.hostname === host ||
+        parsed.hostname.endsWith(`.${host}`));
+    } catch { return false; }
+  }
+
   function signInRedirectDecision(service, auth, signals) {
     const s = signals || {};
     const no = (decision) => ({ url: null, decision });
     if (!service || !service.signInUrl) return no('no-signin-url');
-    if (!auth || auth.state !== 'out') {
-      return no(`auth-${auth ? auth.state : 'unknown'}`);
+    // Panel skončil v obchodě s aplikacemi (serverový redirect
+    // přes shouldOverrideUrlLoading/decidePolicyFor neprojde,
+    // takže ho nativní blokace nemusí zachytit): zpět na
+    // přihlašovací vstup bez ohledu na auth stav.
+    if (isStoreUrl(s.url)) {
+      return { url: service.signInUrl, decision: 'app-store' };
     }
-    if (s.composer || s.generating) return no('composer-present');
     let current;
     try {
       current = new URL(s.url || '');
@@ -123,13 +148,20 @@
         /(^|\.)accounts\.google\.com$/.test(current.hostname)) {
       return no('already-login');
     }
-    // „Download the app“ landing bez composeru je jistě
-    // marketing bez chatu, ať je na jakémkoli hostu/cestě.
+    // Chat s composerem (přihlášený i guest) se nikam nenutí,
+    // ani když je na marketingové adrese v kořeni domény.
+    if (s.composer || s.generating) return no('composer-present');
+    // „Download the app“ / office-appstore landing bez composeru
+    // je jistě marketing bez chatu, ať je auth stav jakýkoli
+    // (log 22:20: auth unknown/no-signal a redirect neproběhl).
     if (s.downloadApp) {
       return { url: service.signInUrl, decision: 'app-download-landing' };
     }
     if (isMarketingUrl(service, s.url)) {
       return { url: service.signInUrl, decision: 'marketing-url' };
+    }
+    if (!auth || auth.state !== 'out') {
+      return no(`auth-${auth ? auth.state : 'unknown'}`);
     }
     return no(`not-marketing:${current.hostname}${current.pathname}`);
   }
@@ -144,7 +176,7 @@
   }
 
   const api = { classifyAuth, linkButtonHidden, signInRedirectUrl,
-    signInRedirectDecision, isMarketingUrl,
+    signInRedirectDecision, isMarketingUrl, isStoreUrl,
     GUEST_OK: [...GUEST_OK] };
   if (typeof window !== 'undefined') window.PolyMindAuth = api;
   if (typeof module !== 'undefined' && module.exports) {

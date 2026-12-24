@@ -36,6 +36,11 @@ public class PolyMindWebViewsPlugin: CAPPlugin, CAPBridgedPlugin {
 
     private var views: [String: WKWebView] = [:]
     private var popups: [String: WKWebView] = [:]
+    // Přihlašovací vstup per panel (Copilot) + ochrana smyčky
+    // při návratu z obchodu s aplikacemi.
+    private var signInUrls: [String: String] = [:]
+    private var forceDesktopIds: Set<String> = []
+    private var storeRecoveries: [String: [Date]] = [:]
     // Panel, který má být nativně v popředí (poslední setBounds
     // s front=true). Popup smí dopředu jen tehdy, když patří
     // tomuhle panelu – jinak po přepnutí z dev panelu na AI
@@ -74,6 +79,13 @@ public class PolyMindWebViewsPlugin: CAPPlugin, CAPBridgedPlugin {
         }
         let url = call.getString("url")
         let userAgent = call.getString("userAgent")
+        if let signInUrl = call.getString("signInUrl"),
+           !signInUrl.isEmpty {
+            signInUrls[id] = signInUrl
+        }
+        if call.getBool("forceDesktopSite") == true {
+            forceDesktopIds.insert(id)
+        }
         DispatchQueue.main.async {
             if self.views[id] != nil {
                 call.resolve()
@@ -85,6 +97,18 @@ public class PolyMindWebViewsPlugin: CAPPlugin, CAPBridgedPlugin {
             config.allowsInlineMediaPlayback = true
             config.mediaTypesRequiringUserActionForPlayback = []
             config.userContentController.add(self, name: "polyMindBridge")
+            if self.forceDesktopIds.contains(id) {
+                // Desktop identita nesmí prozradit dotykové
+                // zařízení (Microsoft mobil posílá do appstore).
+                let touchScript = WKUserScript(
+                    source: "try{Object.defineProperty("
+                        + "Navigator.prototype,'maxTouchPoints',"
+                        + "{get:function(){return 0;},"
+                        + "configurable:true});}catch(e){}",
+                    injectionTime: .atDocumentStart,
+                    forMainFrameOnly: false)
+                config.userContentController.addUserScript(touchScript)
+            }
             // Plná velikost hned při vytvoření, jinak se stránka
             // načtená do nulového viewportu nemusí překreslit.
             let initialFrame = bridge?.viewController?.view.bounds
@@ -240,16 +264,21 @@ public class PolyMindWebViewsPlugin: CAPPlugin, CAPBridgedPlugin {
 
     @objc func setUserAgent(_ call: CAPPluginCall) {
         let userAgent = call.getString("userAgent")
+        let desktopUserAgent = call.getString("desktopUserAgent")
         DispatchQueue.main.async {
-            for view in self.views.values {
-                if let userAgent, !userAgent.isEmpty {
-                    view.customUserAgent = userAgent
+            for (id, view) in self.views {
+                let ua = self.forceDesktopIds.contains(id)
+                    ? (desktopUserAgent ?? userAgent) : userAgent
+                if let ua, !ua.isEmpty {
+                    view.customUserAgent = ua
                 }
                 view.reload()
             }
-            for popup in self.popups.values {
-                if let userAgent, !userAgent.isEmpty {
-                    popup.customUserAgent = userAgent
+            for (id, popup) in self.popups {
+                let ua = self.forceDesktopIds.contains(id)
+                    ? (desktopUserAgent ?? userAgent) : userAgent
+                if let ua, !ua.isEmpty {
+                    popup.customUserAgent = ua
                 }
             }
             call.resolve()
@@ -429,6 +458,54 @@ extension PolyMindWebViewsPlugin: WKScriptMessageHandler {
 }
 
 extension PolyMindWebViewsPlugin: WKNavigationDelegate {
+    private func isStoreUrl(_ url: URL) -> Bool {
+        let host = url.host?.lowercased() ?? ""
+        let scheme = url.scheme?.lowercased() ?? ""
+        return ["play.google.com", "apps.apple.com",
+                "itunes.apple.com"].contains(host)
+            || host.hasSuffix(".play.google.com")
+            || ["market", "itms-apps", "itms"].contains(scheme)
+            || (scheme == "intent"
+                && (url.absoluteString.contains("market")
+                    || url.absoluteString.contains("play.google.com")
+                    || url.absoluteString.contains("com.android.vending")))
+    }
+
+    // Panel skončil v obchodě: zrušit a vrátit na přihlašovací
+    // vstup služby (max 3x za 10 minut). Serverový redirect
+    // decidePolicyFor navigationAction mine, proto se obchod
+    // hlídá i v decidePolicyFor navigationResponse níže.
+    private func recoverFromStore(_ webView: WKWebView, url: URL,
+                                  via: String) {
+        let isPopup = popups.values.contains { $0 === webView }
+        let panelId = id(of: webView)
+            ?? popups.first(where: { $0.value === webView })?.key
+        writeLogLine(level: "warn", event: "panel-store-blocked",
+                     data: "\(panelId ?? "?") \(url.absoluteString) via=\(via)")
+        webView.stopLoading()
+        if isPopup {
+            webView.removeFromSuperview()
+            if let panelId { popups.removeValue(forKey: panelId) }
+        }
+        guard let panelId, let signInUrl = signInUrls[panelId],
+              let parsed = URL(string: signInUrl) else { return }
+        let now = Date()
+        var history = (storeRecoveries[panelId] ?? [])
+            .filter { now.timeIntervalSince($0) < 600 }
+        if history.count >= 3 {
+            writeLogLine(level: "warn",
+                         event: "panel-store-recovery-skipped",
+                         data: "\(panelId) count=\(history.count)")
+            storeRecoveries[panelId] = history
+            return
+        }
+        history.append(now)
+        storeRecoveries[panelId] = history
+        writeLogLine(level: "info", event: "signin-redirect",
+                     data: "\(panelId) reason=app-store via=\(via)")
+        views[panelId]?.load(URLRequest(url: parsed))
+    }
+
     public func webView(_ webView: WKWebView,
                         decidePolicyFor navigationAction: WKNavigationAction,
                         decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
@@ -439,19 +516,8 @@ extension PolyMindWebViewsPlugin: WKNavigationDelegate {
         // Obchod s aplikacemi v panelu nikdy (Copilot
         // „Download the app“): zůstat na místě a zalogovat.
         // Platí i pro popupy, sdílejí navigationDelegate.
-        let host = url.host?.lowercased() ?? ""
-        let scheme0 = url.scheme?.lowercased() ?? ""
-        if ["play.google.com", "apps.apple.com",
-            "itunes.apple.com"].contains(host)
-            || host.hasSuffix(".play.google.com")
-            || ["market", "itms-apps", "itms"].contains(scheme0)
-            || (scheme0 == "intent"
-                && (url.absoluteString.contains("market")
-                    || url.absoluteString.contains("play.google.com")
-                    || url.absoluteString
-                        .contains("com.android.vending"))) {
-            writeLogLine(level: "warn", event: "panel-store-blocked",
-                         data: url.absoluteString)
+        if isStoreUrl(url) {
+            recoverFromStore(webView, url: url, via: "action")
             decisionHandler(.cancel)
             return
         }
@@ -464,6 +530,21 @@ extension PolyMindWebViewsPlugin: WKNavigationDelegate {
         // Odkazy do nového okna otevřít v témže panelu.
         if navigationAction.targetFrame == nil {
             webView.load(navigationAction.request)
+            decisionHandler(.cancel)
+            return
+        }
+        decisionHandler(.allow)
+    }
+
+    // Serverový 302 redirect na obchod decidePolicyFor
+    // navigationAction mine – odpověď obchodu zrušit tady.
+    public func webView(_ webView: WKWebView,
+                        decidePolicyFor navigationResponse: WKNavigationResponse,
+                        decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
+        if navigationResponse.isForMainFrame,
+           let url = navigationResponse.response.url,
+           isStoreUrl(url) {
+            recoverFromStore(webView, url: url, via: "response")
             decisionHandler(.cancel)
             return
         }

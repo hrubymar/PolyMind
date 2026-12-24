@@ -14,6 +14,7 @@ contextBridge.exposeInMainWorld('desktop', {
   onTogglePolymind: (callback) => ipcRenderer.on('toggle-polymind', () => callback()),
   log: (event, data, level) => ipcRenderer.send('log:write', { event, data, level }),
   getLogPath: () => ipcRenderer.invoke('log:path'),
+  readLog: () => ipcRenderer.invoke('log:read'),
   openLog: () => ipcRenderer.invoke('log:open'),
   showLogFolder: () => ipcRenderer.invoke('log:show'),
   notify: (title, body) => ipcRenderer.send('app:notify', { title, body }),

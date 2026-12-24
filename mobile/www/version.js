@@ -1,2 +1,2 @@
 // Generováno mobile/scripts/sync-www.mjs z kořenového package.json.
-window.PolyMindVersion = '1.5.13';
+window.PolyMindVersion = '1.5.14';

@@ -187,6 +187,26 @@ app.whenReady().then(() => {
     writeLog(payload.level || 'info', payload.event.slice(0, 80), payload.data);
   });
   ipcMain.handle('log:path', () => logPath);
+  // Obsah logu pro diagnostický souhrn (jen čtení, soubor se nemění).
+  // Vrací se jen konec (512 KB) jako na mobilu; truncated říká UI,
+  // že začátek chybí.
+  ipcMain.handle('log:read', () => {
+    let bytes;
+    try {
+      bytes = fs.readFileSync(logPath);
+    } catch {
+      return { content: '', path: logPath, size: 0, truncated: false };
+    }
+    const limit = 512 * 1024;
+    const truncated = bytes.length > limit;
+    let content = bytes.subarray(truncated ? bytes.length - limit : 0)
+      .toString('utf8');
+    if (truncated) {
+      const nl = content.indexOf('\n');
+      if (nl >= 0) content = content.slice(nl + 1);
+    }
+    return { content, path: logPath, size: bytes.length, truncated };
+  });
   ipcMain.handle('log:open', () => shell.openPath(logPath));
   ipcMain.handle('log:show', () => {
     shell.showItemInFolder(logPath);
@@ -272,6 +292,14 @@ app.whenReady().then(() => {
       if (isAppStoreUrl(url)) {
         event.preventDefault();
         writeLog('warn', 'panel-store-blocked', { url });
+      }
+    });
+    // Serverový redirect (302) will-navigate nevyvolá – bez
+    // will-redirect by obchod prošel i přes blokaci výše.
+    contents.on('will-redirect', (event, url) => {
+      if (isAppStoreUrl(url)) {
+        event.preventDefault();
+        writeLog('warn', 'panel-store-blocked', { url, via: 'redirect' });
       }
     });
 

@@ -1,7 +1,7 @@
 {
   "name": "polymind-mobile",
   "private": true,
-  "version": "1.5.13",
+  "version": "1.5.14",
   "description": "PolyMind pro Android a iOS (Capacitor). Sdílí renderer s desktopovou verzí.",
   "scripts": {
     "sync-www": "node scripts/sync-www.mjs",

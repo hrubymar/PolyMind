@@ -93,6 +93,15 @@ public class PolyMindWebViewsPlugin extends Plugin {
 
     private final Map<String, WebView> views = new HashMap<>();
     private final Map<String, WebView> popups = new HashMap<>();
+    // Přihlašovací vstup per panel (Copilot): blokace obchodu
+    // panel vrátí sem místo ponechání na landing stránce.
+    private final Map<String, String> signInUrls = new HashMap<>();
+    // Panely s vynucenou desktop identitou (Copilot): přepínač
+    // desktopového webu je nesmí přepnout na mobilní UA.
+    private final java.util.Set<String> forceDesktopIds =
+            new java.util.HashSet<>();
+    private final Map<String, java.util.List<Long>> storeRecoveries =
+            new HashMap<>();
     // Panel, který má být nativně v popředí (poslední setBounds
     // s front=true). Popup smí dopředu jen tehdy, když patří
     // tomuhle panelu – jinak po přepnutí z dev panelu na AI
@@ -267,6 +276,13 @@ public class PolyMindWebViewsPlugin extends Plugin {
             if (WebViewFeature.isFeatureSupported(
                     WebViewFeature.DOCUMENT_START_SCRIPT)) {
                 String script = "(function(){try{"
+                        // Desktop identita nesmí prozradit dotykové
+                        // zařízení (Microsoft podle toho posílá
+                        // mobil do appstore místo Copilot chatu).
+                        + (mobile ? "" :
+                            "try{Object.defineProperty(Navigator.prototype,"
+                            + "'maxTouchPoints',{get:function(){return 0;},"
+                            + "configurable:true});}catch(e){}")
                         + "var brands=[{brand:'Chromium',version:'" + major
                         + "'},{brand:'Google Chrome',version:'" + major
                         + "'},{brand:'Not-A.Brand',version:'99'}];"
@@ -356,6 +372,14 @@ public class PolyMindWebViewsPlugin extends Plugin {
         String id = call.getString("id");
         String url = call.getString("url");
         String userAgent = call.getString("userAgent");
+        String signInUrl = call.getString("signInUrl");
+        if (id != null && signInUrl != null && !signInUrl.isEmpty()) {
+            signInUrls.put(id, signInUrl);
+        }
+        if (id != null && Boolean.TRUE.equals(
+                call.getBoolean("forceDesktopSite", false))) {
+            forceDesktopIds.add(id);
+        }
         if (id == null) {
             call.reject("missing id");
             return;
@@ -418,6 +442,20 @@ public class PolyMindWebViewsPlugin extends Plugin {
                 WebView view, WebResourceRequest request) {
             try {
                 Uri uri = request.getUrl();
+                // Obchod jako hlavní dokument (i serverový 302
+                // redirect, který shouldOverrideUrlLoading mine):
+                // odpověď vůbec nepustit do WebView a panel vrátit
+                // na přihlašovací vstup.
+                if (request.isForMainFrame() && isStoreUrl(uri)) {
+                    String target = uri.toString();
+                    getActivity().runOnUiThread(
+                            () -> recoverFromStore(view, target,
+                                    "intercept"));
+                    return new WebResourceResponse("text/html",
+                            "utf-8", 204, "No Content",
+                            new HashMap<>(),
+                            new ByteArrayInputStream(new byte[0]));
+                }
                 if (!request.isForMainFrame()
                         || !"GET".equalsIgnoreCase(request.getMethod())
                         || !isGoogleAuthHost(uri.getHost())) {
@@ -584,6 +622,64 @@ public class PolyMindWebViewsPlugin extends Plugin {
             return null;
         }
 
+        private boolean isStoreUrl(Uri uri) {
+            if (uri == null) return false;
+            String host = uri.getHost();
+            String scheme = uri.getScheme();
+            String target = uri.toString();
+            return (host != null && (host.equals("play.google.com")
+                    || host.endsWith(".play.google.com")
+                    || host.equals("apps.apple.com")
+                    || host.equals("itunes.apple.com")))
+                    || "market".equals(scheme)
+                    || "itms-apps".equals(scheme)
+                    || "itms".equals(scheme)
+                    || ("intent".equals(scheme)
+                        && (target.contains("market")
+                            || target.contains("play.google.com")
+                            || target.contains("com.android.vending")));
+        }
+
+        // Panel skončil v obchodě: zastavit a vrátit na
+        // přihlašovací vstup služby (max 3x za 10 minut, ať
+        // z toho není smyčka). Serverový 302 redirect
+        // shouldOverrideUrlLoading nevyvolá, proto se obchod
+        // hlídá i v onPageStarted.
+        private void recoverFromStore(WebView view, String target,
+                                      String via) {
+            nativeLog("panel-store-blocked",
+                    id + " " + target + " via=" + via
+                            + (popup ? " popup" : ""));
+            view.stopLoading();
+            long now = System.currentTimeMillis();
+            java.util.List<Long> history = storeRecoveries
+                    .computeIfAbsent(id, k -> new java.util.ArrayList<>());
+            history.removeIf(at -> now - at > 10 * 60 * 1000L);
+            String signInUrl = signInUrls.get(id);
+            if (popup) {
+                ViewGroup parent = (ViewGroup) view.getParent();
+                if (parent != null) parent.removeView(view);
+                popups.values().remove(view);
+                view.destroy();
+            }
+            if (signInUrl == null || history.size() >= 3) {
+                nativeLog("panel-store-recovery-skipped",
+                        id + " count=" + history.size());
+                WebView panel = views.get(id);
+                if (panel != null) {
+                    emitNavigation(id, "finish", panel.getUrl());
+                }
+                return;
+            }
+            history.add(now);
+            WebView panel = popup ? views.get(id) : view;
+            if (panel != null) {
+                nativeLog("signin-redirect", id
+                        + " reason=app-store via=" + via);
+                panel.loadUrl(signInUrl);
+            }
+        }
+
         @Override
         public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
             // Obchod s aplikacemi v panelu nikdy (Copilot
@@ -591,20 +687,8 @@ public class PolyMindWebViewsPlugin extends Plugin {
             // zůstat na místě a zalogovat. Platí i pro popupy,
             // sdílejí PanelClient.
             String target = request.getUrl().toString();
-            String host = request.getUrl().getHost();
-            String scheme0 = request.getUrl().getScheme();
-            if ((host != null && (host.equals("play.google.com")
-                    || host.endsWith(".play.google.com")
-                    || host.equals("apps.apple.com")
-                    || host.equals("itunes.apple.com")))
-                    || "market".equals(scheme0)
-                    || "itms-apps".equals(scheme0)
-                    || "itms".equals(scheme0)
-                    || ("intent".equals(scheme0)
-                        && (target.contains("market")
-                            || target.contains("play.google.com")
-                            || target.contains("com.android.vending")))) {
-                nativeLog("panel-store-blocked", id + " " + target);
+            if (isStoreUrl(request.getUrl())) {
+                recoverFromStore(view, target, "override");
                 return true;
             }
             String scheme = request.getUrl().getScheme();
@@ -626,6 +710,12 @@ public class PolyMindWebViewsPlugin extends Plugin {
         public void onPageStarted(WebView view, String url, Bitmap favicon) {
             nativeLog(popup ? "panel-popup-started" : "panel-page-started",
                     id + " " + url);
+            // Serverový redirect na obchod shouldOverrideUrlLoading
+            // mine – zachytit aspoň tady a vrátit panel na login.
+            if (url != null && isStoreUrl(Uri.parse(url))) {
+                recoverFromStore(view, url, "page-started");
+                return;
+            }
             // Popup navigace nesmí přepsat adresu panelu (obnova
             // poslední stránky, stav pilulky).
             if (!popup) emitNavigation(id, "navigate", url);
@@ -1072,13 +1162,20 @@ public class PolyMindWebViewsPlugin extends Plugin {
     @PluginMethod
     public void setUserAgent(PluginCall call) {
         String userAgent = call.getString("userAgent");
+        String desktopUserAgent = call.getString("desktopUserAgent");
         getActivity().runOnUiThread(() -> {
-            for (WebView view : views.values()) {
-                applyBrowserIdentity(view, userAgent);
-                view.reload();
+            for (Map.Entry<String, WebView> entry : views.entrySet()) {
+                String ua = forceDesktopIds.contains(entry.getKey())
+                        && desktopUserAgent != null
+                        ? desktopUserAgent : userAgent;
+                applyBrowserIdentity(entry.getValue(), ua);
+                entry.getValue().reload();
             }
-            for (WebView popup : popups.values()) {
-                applyBrowserIdentity(popup, userAgent);
+            for (Map.Entry<String, WebView> entry : popups.entrySet()) {
+                String ua = forceDesktopIds.contains(entry.getKey())
+                        && desktopUserAgent != null
+                        ? desktopUserAgent : userAgent;
+                applyBrowserIdentity(entry.getValue(), ua);
             }
             call.resolve();
         });
@@ -1324,21 +1421,59 @@ public class PolyMindWebViewsPlugin extends Plugin {
     public void downloadAndInstall(PluginCall call) {
         String url = call.getString("url");
         String version = call.getString("version", "");
-        long expectedSize = call.getLong("size", 0L);
-        if (url == null || !url.startsWith("https://github.com/")) {
+        // Velikost chodí jako text: číslo z JS Capacitor getLong
+        // ztrácel a expected bylo vždy 0.
+        long expectedSize = 0L;
+        try {
+            expectedSize = Long.parseLong(
+                    call.getString("size", "0"));
+        } catch (Exception ignored) {
+            Long size = call.getLong("size", 0L);
+            expectedSize = size != null ? size : 0L;
+        }
+        if (url == null || !(url.startsWith("https://github.com/")
+                || url.startsWith("https://api.github.com/"))) {
             call.reject("invalid update url");
             return;
         }
         call.resolve();
         new Thread(() -> {
             try {
-                HttpURLConnection conn = (HttpURLConnection)
-                        new URL(url).openConnection();
-                conn.setInstanceFollowRedirects(true);
-                conn.setConnectTimeout(30000);
-                conn.setReadTimeout(60000);
-                conn.setRequestProperty("User-Agent", "PolyMind");
-                int status = conn.getResponseCode();
+                // Ruční redirecty + Accept octet-stream pro GitHub
+                // API asset: přímá browser_download_url na telefonu
+                // vracela ~43 kB HTML místo APK (log 2026-12-22).
+                String downloadUrl = url;
+                HttpURLConnection conn = null;
+                int status = 0;
+                for (int hop = 0; hop < 6; hop++) {
+                    conn = (HttpURLConnection)
+                            new URL(downloadUrl).openConnection();
+                    conn.setInstanceFollowRedirects(false);
+                    conn.setConnectTimeout(30000);
+                    conn.setReadTimeout(60000);
+                    conn.setRequestProperty("User-Agent",
+                            "PolyMind-Android");
+                    if (downloadUrl.startsWith(
+                            "https://api.github.com/")) {
+                        conn.setRequestProperty("Accept",
+                                "application/octet-stream");
+                    }
+                    status = conn.getResponseCode();
+                    String location = conn.getHeaderField("Location");
+                    nativeLog("update-install", "download hop=" + hop
+                            + " status=" + status + " host="
+                            + Uri.parse(downloadUrl).getHost()
+                            + " type=" + conn.getContentType()
+                            + " length=" + conn.getContentLengthLong());
+                    if (status >= 300 && status < 400
+                            && location != null) {
+                        downloadUrl = new URL(new URL(downloadUrl),
+                                location).toString();
+                        conn.disconnect();
+                        continue;
+                    }
+                    break;
+                }
                 if (status != 200) {
                     throw new Exception("download HTTP " + status);
                 }

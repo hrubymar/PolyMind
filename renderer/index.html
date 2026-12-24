@@ -116,6 +116,23 @@
       </div>
     </section>
   </div>
+  <div id="summary-backdrop" hidden>
+    <section id="summary-dialog" role="dialog" aria-modal="true" aria-labelledby="summary-title">
+      <div id="summary-head">
+        <h2 id="summary-title" data-i18n="logSummaryTitle">Diagnostic summary</h2>
+        <span class="spacer"></span>
+        <button id="summary-close" data-i18n-title="closePanel" title="Close">✕</button>
+      </div>
+      <div id="summary-body">
+        <p class="settings-hint" data-i18n="logSummaryHint">Timeline of sending and answer capture from the log. It contains no prompt or answer texts, only times, AI names, turns, lengths and failure flags. Nothing is sent automatically.</p>
+        <pre id="summary-content" tabindex="0"></pre>
+        <p class="settings-hint" id="summary-status" role="status" hidden></p>
+        <div id="summary-actions">
+          <button id="summary-copy" data-i18n="logCopy">Copy</button>
+        </div>
+      </div>
+    </section>
+  </div>
   <div id="settings-backdrop" hidden>
     <section id="settings" role="dialog" aria-modal="true" aria-labelledby="settings-title">
       <div id="settings-head">
@@ -149,6 +166,7 @@
               <div class="log-actions">
                 <button id="log-open" data-i18n="openLog">Open log</button>
                 <button id="log-show" data-i18n="showLogFolder">Show in folder</button>
+                <button id="log-summary" data-i18n="logSummaryBtn">Diagnostic summary</button>
               </div>
               <p class="settings-hint" id="log-path"></p>
               <p class="settings-hint" id="log-status" role="status" hidden></p>
@@ -269,6 +287,7 @@
   <script src="mobile.js"></script>
   <script src="link.js"></script>
   <script src="auth.js"></script>
+  <script src="logsummary.js"></script>
   <script src="renderer.js"></script>
 </body>
 </html>
