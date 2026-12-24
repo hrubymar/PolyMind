@@ -484,6 +484,17 @@
     }).catch(() => { adapter.lastBoundsKey = ''; });
   }
 
+  // Panel, do kterého se právě odesílá (fronta v renderer.js):
+  // po dobu odesílání má popředí i přes composer overlay, jinak
+  // by injekce a syntetické vstupy mířily do skrytého WebView
+  // na pozadí a selhávaly (log 1.5.15). Po odeslání se popředí
+  // uvolní a overlay (composer, Stop štafety) je zase vidět.
+  let sendFrontId = null;
+  function setSendFront(id) {
+    sendFrontId = id || null;
+    syncBounds();
+  }
+
   function syncBounds() {
     let activeRect = null;
     let activeAdapter = null;
@@ -497,8 +508,12 @@
       }
     }
     const overlay = overlayOpen();
-    if (activeAdapter && !overlay) activeId = activeAdapter.svc.id;
-    if (overlay || !activeRect) {
+    const sendFrontActive = !!sendFrontId && !!activeAdapter &&
+      activeAdapter.svc.id === sendFrontId;
+    if (activeAdapter && (!overlay || sendFrontActive)) {
+      activeId = activeAdapter.svc.id;
+    }
+    if ((overlay && !sendFrontActive) || !activeRect) {
       // Po zavření overlaye se aktivní panel musí znovu poslat
       // dopředu, i kdyby se jeho bounds mezitím nezměnily.
       lastFrontId = null;
@@ -797,5 +812,5 @@
     deliverOpenLink(data?.url);
   }).catch(() => {});
 
-  window.PolyMindMobile = { createView, syncBounds, platform, onOpenLink };
+  window.PolyMindMobile = { createView, syncBounds, setSendFront, platform, onOpenLink };
 })();

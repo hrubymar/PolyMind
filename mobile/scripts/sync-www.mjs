@@ -18,7 +18,7 @@ const mobileRoot = join(dirname(fileURLToPath(import.meta.url)), '..');
 const repoRoot = join(mobileRoot, '..');
 const source = join(repoRoot, 'renderer');
 const webDir = join(mobileRoot, 'www');
-const entries = ['styles.css', 'i18n.js', 'mobile.js', 'link.js', 'auth.js', 'logsummary.js', 'renderer.js'];
+const entries = ['styles.css', 'i18n.js', 'mobile.js', 'link.js', 'auth.js', 'logsummary.js', 'sendqueue.js', 'renderer.js'];
 
 export async function syncWww() {
   await rm(webDir, { recursive: true, force: true });

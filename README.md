@@ -169,7 +169,11 @@ The mobile apps share the desktop renderer (`renderer/`) — broadcast,
 follow-up, relay/debate, arbiter, Continue in another AI, history,
 status dots and notifications all work the same. On a phone one panel
 fills the screen and the other AIs keep running behind it; the PolyMind
-composer opens as a full-screen overlay from its pill. Panels load the
+composer opens as a full-screen overlay from its pill. Because only
+one panel is visible, sending on the phone goes one panel at a time:
+each target panel is brought to the front before the prompt is filled
+in and submitted (the desktop tabs mode does the same), while the
+desktop multi-panel layout keeps sending in parallel. Panels load the
 desktop version of each site by default (same controls as on a
 computer); Settings → General can switch to the mobile sites.
 

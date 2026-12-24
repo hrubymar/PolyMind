@@ -2002,7 +2002,7 @@ function buildSendScript() {
   })()`;
 }
 
-async function sendToService(svc, text, mode = 'new') {
+async function sendToServiceNow(svc, text, mode = 'new') {
   const view = await ensureViewReady(svc);
   if (!view) return { ok: false, detail: t('pickAi'), url: '' };
   const currentUrl = () => {
@@ -2019,15 +2019,15 @@ async function sendToService(svc, text, mode = 'new') {
   // Follow-up: žádná navigace, prompt jde do aktuálního vlákna panelu.
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   let filled;
+  const runFill = async () => {
+    const raw = await Promise.race([
+      view.executeJavaScript(buildInjectScript(text, svc.id, mode)),
+      new Promise((resolve) => setTimeout(
+        () => resolve(JSON.stringify({ ok: false, detail: t('timeout') })), 30000)),
+    ]);
+    return typeof raw === 'string' ? JSON.parse(raw) : raw;
+  };
   try {
-    const runFill = async () => {
-      const raw = await Promise.race([
-        view.executeJavaScript(buildInjectScript(text, svc.id, mode)),
-        new Promise((resolve) => setTimeout(
-          () => resolve(JSON.stringify({ ok: false, detail: t('timeout') })), 30000)),
-      ]);
-      return typeof raw === 'string' ? JSON.parse(raw) : raw;
-    };
     try {
       filled = await runFill();
     } catch {
@@ -2045,6 +2045,17 @@ async function sendToService(svc, text, mode = 'new') {
       if (sent === true || sent === 'true') return { ok: true, detail: t('sent'), url: currentUrl() };
     } catch { /* stránka se ještě načítá */ }
     return { ok: false, detail: `fill: ${err.message || err}`, url: currentUrl() };
+  }
+  if (!filled.ok && filled.detail === t('timeout')) {
+    // Injekce se do 30 s nevrátila — typicky stránka, která se
+    // při prvním pokusu teprve donačítala na pozadí. Panel je
+    // teď v popředí (sendToService fronta), takže jeden čerstvý
+    // pokus má reálnou šanci; další opakování už by jen zdržovalo.
+    diag('inject-retry', { service: svc.id, mode }, 'warn');
+    await sleep(1000);
+    try {
+      filled = await runFill();
+    } catch { /* zůstává původní timeout výsledek */ }
   }
   if (filled.ok) markGenerating(svc);
   if (!filled.ok) {
@@ -2134,6 +2145,44 @@ async function sendToService(svc, text, mode = 'new') {
     detail: t('filledNotSent') + (lastError ? ` (${lastError})` : ''),
     url: currentUrl(),
   };
+}
+
+// Odesílání přes frontu (sendqueue.js): na mobilu a v desktop
+// režimu tabs je vidět jeden panel, ostatní běží na pozadí, kde
+// injekce i syntetické vstupy selhávají (log 1.5.15: broadcast
+// do 9 AI, odeslaly se 2). Tam se odesílá sekvenčně a každý
+// cílový panel jde před odesláním dopředu; broadcast, štafeta,
+// arbitr i Pokračuj tím těží stejně, protože všechny volají
+// sendToService. Čtení odpovědí (waitForAnswer/extractBlocks)
+// frontou neprochází, takže capture frontu neblokuje. Desktop
+// s více viditelnými panely posílá dál paralelně.
+const enqueueSend = window.PolyMindSendQueue.createSendQueue({
+  needsFront: () => IS_MOBILE || settings.pillBehavior === 'tabs',
+  bringToFront: (svc) => {
+    fullService = null;
+    if (!IS_MOBILE && settings.pillBehavior === 'tabs') {
+      for (const other of SERVICES) visible[other.id] = other.id === svc.id;
+    } else {
+      visible[svc.id] = true;
+    }
+    showOnMobile(svc);
+    applyVisible();
+    // Composer overlay na mobilu jinak nativní panely skrývá;
+    // po dobu odesílání má cílový panel popředí i přes něj.
+    if (IS_MOBILE) window.PolyMindMobile.setSendFront?.(svc.id);
+    diag('send-front', { service: svc.id, mobile: IS_MOBILE });
+  },
+  clearFront: () => {
+    if (IS_MOBILE) window.PolyMindMobile.setSendFront?.(null);
+  },
+  // Krátké ustálení po přepnutí dopředu, ať nativní vrstva
+  // panel skutečně zobrazí a timery stránky běží naplno.
+  settle: () => new Promise((resolve) =>
+    setTimeout(resolve, IS_MOBILE ? 350 : 50)),
+});
+
+function sendToService(svc, text, mode = 'new') {
+  return enqueueSend(svc, () => sendToServiceNow(svc, text, mode));
 }
 
 function sameTargetSet(entry, ids) {
@@ -2696,6 +2745,18 @@ async function sendPrompt() {
   }
   const results = outcomes.map((o) => `${o.svc.name} ${o.ok ? '✓' : '✗'} ${o.detail}`);
   statusEl.textContent = results.join(' · ');
+  // Po sekvenčním odesílání (mobil/tabs) nech v popředí poslední
+  // úspěšný panel, jinak první cíl; s otevřeným composerem se
+  // ukáže, až ho uživatel zavře.
+  if (IS_MOBILE || settings.pillBehavior === 'tabs') {
+    const lastOk = [...outcomes].reverse().find((o) => o.ok);
+    const frontSvc = lastOk ? lastOk.svc : targets[0];
+    if (!IS_MOBILE) {
+      for (const other of SERVICES) visible[other.id] = other.id === frontSvc.id;
+    }
+    showOnMobile(frontSvc);
+    applyVisible();
+  }
 
   recordHistory(mode, text, outcomes);
   watchAllDone(outcomes.filter((o) => o.ok).map((o) => o.svc));
