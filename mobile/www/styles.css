@@ -301,6 +301,7 @@ button:disabled { opacity: .55; cursor: default; transform: none; }
   background: rgba(255, 255, 255, .04);
 }
 .pane-head button:disabled { opacity: .32; cursor: default; }
+.pane-head button svg { display: block; margin: 0 auto; }
 /* Tlačítko odkazu se skrývá při jistém přihlášení (auth.js). */
 .pane-head button[hidden] { display: none !important; }
 
@@ -1007,7 +1008,7 @@ body.mobile .pane-head .pane-title {
   min-width: 0; overflow: hidden; text-overflow: ellipsis;
 }
 body.mobile .pane-head button[data-act] {
-  flex: none; min-width: 42px; height: 36px; padding: 0 8px;
+  flex: none; min-width: 38px; height: 36px; padding: 0 6px;
   font-size: 16px; line-height: 1;
 }
 body.mobile .pane-head button[data-act="close"] { display: none; }
@@ -1043,7 +1044,7 @@ body.mobile .continue-btn { padding: 7px 16px; font-size: 13px; }
     min-width: 0; overflow: hidden; text-overflow: ellipsis;
   }
   .pane-head button[data-act] {
-    flex: none; min-width: 42px; height: 36px; padding: 0 8px;
+    flex: none; min-width: 38px; height: 36px; padding: 0 6px;
     font-size: 16px; line-height: 1;
   }
   .pane-head button[data-act="close"] { display: none; }

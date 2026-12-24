@@ -1069,13 +1069,50 @@ public class PolyMindWebViewsPlugin extends Plugin {
         });
     }
 
+    // Reset zaseknutého panelu: WebView i jeho popup se zničí,
+    // JS vrstva pak panel vytvoří znovu od domovské stránky.
+    // Cookies a úložiště webu zůstávají (přihlášení se neztratí),
+    // maže se jen panel a jeho historie.
+    @PluginMethod
+    public void destroy(PluginCall call) {
+        String id = call.getString("id");
+        getActivity().runOnUiThread(() -> {
+            WebView popup = popups.remove(id);
+            if (popup != null) {
+                ViewGroup popupParent = (ViewGroup) popup.getParent();
+                if (popupParent != null) popupParent.removeView(popup);
+                popup.stopLoading();
+                popup.destroy();
+            }
+            WebView view = views.remove(id);
+            if (view != null) {
+                ViewGroup parent = (ViewGroup) view.getParent();
+                if (parent != null) parent.removeView(view);
+                view.stopLoading();
+                view.clearHistory();
+                view.destroy();
+            }
+            if (id != null && id.equals(frontId)) frontId = null;
+            nativeLog("panel-destroy", String.valueOf(id));
+            call.resolve();
+        });
+    }
+
     @PluginMethod
     public void loadUrl(PluginCall call) {
         String id = call.getString("id");
         String url = call.getString("url");
         getActivity().runOnUiThread(() -> {
             WebView view = views.get(id);
-            if (view != null && url != null) view.loadUrl(url);
+            if (view == null) {
+                // Tiše nic nedělat je přesně zaseknutý panel,
+                // na který si Martin stěžoval: JS panel vytvoří
+                // znovu, když mu chybu přiznáme.
+                nativeLog("panel-missing", id + " loadUrl");
+                call.reject("panel not created: " + id);
+                return;
+            }
+            if (url != null) view.loadUrl(url);
             call.resolve();
         });
     }
@@ -1085,7 +1122,12 @@ public class PolyMindWebViewsPlugin extends Plugin {
         String id = call.getString("id");
         getActivity().runOnUiThread(() -> {
             WebView view = views.get(id);
-            if (view != null) view.reload();
+            if (view == null) {
+                nativeLog("panel-missing", id + " reload");
+                call.reject("panel not created: " + id);
+                return;
+            }
+            view.reload();
             call.resolve();
         });
     }

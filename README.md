@@ -53,7 +53,9 @@ and installs the new version for your platform.
   if you like, plus GitHub and Azure DevOps (Ctrl+1…9, in your chosen order)
 - Columns, rows or grid layouts with draggable, remembered dividers
 - Double-click a pill to open a panel full-screen; each panel remembers
-  its last page and has back / forward / reload / home controls (F5 reloads)
+  its last page and has back / forward / reload / home controls (F5 reloads),
+  plus a reset button that destroys a stuck panel and recreates it from its
+  home page without losing the sign-in
 - Hover a pill to see usage limits and reset times for that AI
   (Claude, ChatGPT/Codex, Cursor, Grok and more)
 - A status dot on each pill shows whether that AI is **generating**

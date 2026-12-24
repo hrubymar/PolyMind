@@ -245,6 +245,7 @@ function createPane(svc) {
       <button data-act="forward" title="${t('forward')}">→</button>
       <button data-act="reload" title="${t('reload')}">⟳</button>
       <button data-act="home" title="${t('home')}">⌂</button>
+      <button data-act="reset" title="${t('resetPanel')}" aria-label="${t('resetPanel')}"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v8"/><path d="M6.3 6.5a8 8 0 1 0 11.4 0"/></svg></button>
       <button data-act="link" title="${t('openLink')}" aria-label="${t('openLink')}"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg></button>
       <button data-act="close" class="pane-close" title="${t('closePanel')}">✕</button>
     </div>`;
@@ -330,6 +331,7 @@ function createPane(svc) {
       if (act === 'forward' && view.canGoForward()) view.goForward();
       if (act === 'reload') view.reload();
       if (act === 'home') view.loadURL(homeUrl(svc));
+      if (act === 'reset') resetPane(svc);
       if (act === 'link') openLinkDialog(svc);
       if (act === 'close') closePane(svc);
     });
@@ -382,6 +384,30 @@ function removePane(svc) {
   if (panes[svc.id]) panes[svc.id].remove();
   delete panes[svc.id];
   delete views[svc.id];
+}
+// Reset zaseknutého panelu (Martin 2026-12-24: černý ChatGPT,
+// šipky ani domů nereagují): nativní WebView/webview se zničí
+// a vytvoří znovu od domovské stránky. Přihlášení zůstává
+// (cookies jsou v úložišti aplikace/partici, ne v panelu),
+// zapamatovaná zaseknutá URL se zahodí, ať se neobnoví ani
+// po restartu. Platí pro každou AI i dev panel, desktop i mobil.
+async function resetPane(svc) {
+  diag('panel-reset', { service: svc.id });
+  delete lastUrls[svc.id];
+  localStorage.setItem('lastUrls', JSON.stringify(lastUrls));
+  const view = views[svc.id];
+  if (IS_MOBILE && view && typeof view.resetPanel === 'function') {
+    try {
+      await view.resetPanel(homeUrl(svc));
+    } catch (err) {
+      diag('panel-reset-failed',
+        { service: svc.id, error: String(err?.message || err) });
+    }
+    scheduleStatusPoll(svc, true);
+    return;
+  }
+  removePane(svc);
+  createPane(svc);
 }
 // Při startu jen zobrazené a povolené panely.
 for (const svc of SERVICES) {

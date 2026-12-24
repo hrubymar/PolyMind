@@ -13,6 +13,7 @@ public class PolyMindWebViewsPlugin: CAPPlugin, CAPBridgedPlugin {
     public let jsName = "PolyMindWebViews"
     public let pluginMethods: [CAPPluginMethod] = [
         CAPPluginMethod(name: "create", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "destroy", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "setBounds", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "loadUrl", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "reload", returnType: CAPPluginReturnPromise),
@@ -183,6 +184,28 @@ public class PolyMindWebViewsPlugin: CAPPlugin, CAPBridgedPlugin {
         }
     }
 
+    // Reset zaseknutého panelu: WKWebView i popup se zničí,
+    // JS vrstva panel vytvoří znovu od domovské stránky.
+    // Website data (cookies/přihlášení) v default store zůstávají.
+    @objc func destroy(_ call: CAPPluginCall) {
+        let id = call.getString("id") ?? ""
+        DispatchQueue.main.async {
+            if let popup = self.popups.removeValue(forKey: id) {
+                popup.stopLoading()
+                popup.removeFromSuperview()
+            }
+            self.urlObservations.removeValue(forKey: id)?.invalidate()
+            if let view = self.views.removeValue(forKey: id) {
+                view.stopLoading()
+                view.removeFromSuperview()
+            }
+            if self.frontId == id {
+                self.frontId = nil
+            }
+            call.resolve()
+        }
+    }
+
     @objc func loadUrl(_ call: CAPPluginCall) {
         guard let id = call.getString("id"), let url = call.getString("url"),
               let parsed = URL(string: url) else {
@@ -190,7 +213,13 @@ public class PolyMindWebViewsPlugin: CAPPlugin, CAPBridgedPlugin {
             return
         }
         DispatchQueue.main.async {
-            self.views[id]?.load(URLRequest(url: parsed))
+            guard let view = self.views[id] else {
+                // Tiše nic nedělat = zaseknutý panel; JS ho po
+                // přiznané chybě vytvoří znovu.
+                call.reject("panel not created: \(id)")
+                return
+            }
+            view.load(URLRequest(url: parsed))
             call.resolve()
         }
     }
@@ -198,7 +227,11 @@ public class PolyMindWebViewsPlugin: CAPPlugin, CAPBridgedPlugin {
     @objc func reload(_ call: CAPPluginCall) {
         let id = call.getString("id") ?? ""
         DispatchQueue.main.async {
-            self.views[id]?.reload()
+            guard let view = self.views[id] else {
+                call.reject("panel not created: \(id)")
+                return
+            }
+            view.reload()
             call.resolve()
         }
     }

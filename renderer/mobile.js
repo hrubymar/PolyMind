@@ -319,11 +319,48 @@
       adapter.currentUrl = url;
       ensureCreated()
         .then(() => plugin.loadUrl({ id: svc.id, url }))
-        .catch(() => dispatch(adapter, 'did-fail-load', url));
+        .catch(async () => {
+          // Nativní panel mezitím zmizel (renderer proces spadl,
+          // adapter o tom ještě neví): domů/odkaz nesmí tiše
+          // nic nedělat, panel se vytvoří znovu a URL načte.
+          adapter.created = false;
+          adapter.createPromise = null;
+          try {
+            await ensureCreated(true);
+          } catch {
+            dispatch(adapter, 'did-fail-load', url);
+          }
+        });
     };
     el.reload = () => {
-      if (!adapter.created) { ensureCreated().catch(() => {}); return; }
-      plugin.reload({ id: svc.id }).catch(() => {});
+      if (!adapter.created) { ensureCreated(true).catch(() => {}); return; }
+      plugin.reload({ id: svc.id }).catch(() => {
+        adapter.created = false;
+        adapter.createPromise = null;
+        ensureCreated(true).catch(() => {});
+      });
+    };
+    // Reset zaseknutého panelu: nativní WebView se zničí
+    // a vytvoří znovu od domovské stránky. Cookies/přihlášení
+    // v úložišti aplikace zůstávají, maže se jen panel a jeho
+    // historie. Chyba se nepolyká – volající ji zaloguje
+    // a v panelu zůstane viditelný důvod z ensureCreated.
+    el.resetPanel = async (url) => {
+      adapter.currentUrl = url;
+      adapter.canGoBackState = false;
+      adapter.canGoForwardState = false;
+      adapter.probeRetried = false;
+      try {
+        await plugin.destroy({ id: svc.id });
+      } catch { /* panel už nativně neexistuje: vytvořit nový */ }
+      adapter.created = false;
+      adapter.createPromise = null;
+      adapter.nextCreateRetryAt = 0;
+      adapter.lastBoundsKey = '';
+      el.textContent = svc.name;
+      await ensureCreated(true);
+      syncBounds();
+      dispatch(adapter, 'did-navigate', url);
     };
     el.canGoBack = () => adapter.canGoBackState;
     el.canGoForward = () => adapter.canGoForwardState;

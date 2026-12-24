@@ -774,3 +774,58 @@ test('diagnostický log na mobilu: prohlížeč, sdílení, export', () => {
   // ho zavře.
   assert.match(mobile, /log-backdrop/);
 });
+
+test('reset panelu: zničit a vytvořit znovu od domovské stránky', async () => {
+  // Martin 2026-12-24: černý zaseknutý ChatGPT na 1.5.15, šipky
+  // ani domů nereagují. Reset musí nativní panel skutečně
+  // zničit a vytvořit nový, ne jen reloadnout zaseknutou stránku.
+  const { window, calls, listeners } = makeWorld();
+  const view = window.PolyMindMobile.createView(
+    { id: 'chatgpt', name: 'ChatGPT' }, 'https://chatgpt.com/c/stuck');
+  await view.executeJavaScript('1');
+  listeners.navigation({
+    id: 'chatgpt', type: 'navigate',
+    url: 'https://chatgpt.com/c/stuck',
+    canGoBack: true, canGoForward: true,
+  });
+  assert.equal(view.canGoBack(), true);
+  calls.length = 0;
+
+  await view.resetPanel('https://chatgpt.com/');
+  const methods = calls.map(([name]) => name);
+  assert.ok(methods.includes('destroy'), 'nativní destroy se volá');
+  assert.ok(methods.indexOf('destroy') < methods.indexOf('create'),
+    'destroy předchází novému create');
+  const createCall = calls.find(([name]) => name === 'create');
+  assert.equal(createCall[1].id, 'chatgpt');
+  assert.equal(createCall[1].url, 'https://chatgpt.com/',
+    'nový panel startuje na domovské stránce, ne zaseknuté URL');
+  assert.equal(view.getURL(), 'https://chatgpt.com/');
+  assert.equal(view.canGoBack(), false);
+  assert.equal(view.canGoForward(), false);
+  assert.equal(view.isCreated(), true);
+
+  // Zapojení ve všech vrstvách: tlačítko v hlavičce každého
+  // panelu (AI i dev), resetPane v rendereru, destroy v obou
+  // nativních pluginech a text ve všech jazycích.
+  const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
+  const read = (...parts) => readFileSync(join(root, ...parts), 'utf8');
+  const renderer = read('renderer', 'renderer.js');
+  assert.match(renderer, /data-act="reset"/);
+  assert.match(renderer, /function resetPane/);
+  assert.match(renderer, /diag\('panel-reset'/);
+  assert.match(read('renderer', 'mobile.js'), /el\.resetPanel/);
+  const java = read('mobile', 'native', 'android',
+    'PolyMindWebViewsPlugin.java');
+  assert.match(java, /public void destroy\(PluginCall call\)/);
+  assert.match(java, /panel-destroy/);
+  // Chybějící panel se přizná, domů/reload tiše nic nedělá.
+  assert.match(java, /panel-missing/);
+  const swift = read('mobile', 'native', 'ios',
+    'PolyMindWebViewsPlugin.swift');
+  assert.match(swift, /name: "destroy"/);
+  assert.match(swift, /func destroy/);
+  const i18n = read('renderer', 'i18n.js');
+  assert.equal(i18n.match(/resetPanel:/g).length, 16,
+    'resetPanel ve všech 16 jazycích');
+});
