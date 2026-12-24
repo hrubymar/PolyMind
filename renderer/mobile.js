@@ -228,6 +228,23 @@
     } catch { /* log není kritický */ }
     const adapter = adapters.get(data.id);
     if (!adapter) return;
+    // Měření doby načtení panelu: od začátku navigace (první
+    // navigate, přesměrování čas neresetuje) po finish. Příští
+    // log ukáže čísla před/po optimalizacích načítání.
+    if (data.type === 'navigate' && !adapter.loadStartedAt) {
+      adapter.loadStartedAt = Date.now();
+    } else if (data.type === 'finish' && adapter.loadStartedAt) {
+      try {
+        window.desktop?.log('panel-load-ms', {
+          id: data.id,
+          ms: Date.now() - adapter.loadStartedAt,
+          host: data.url ? new URL(data.url).host : '',
+        });
+      } catch { /* log není kritický */ }
+      adapter.loadStartedAt = 0;
+    } else if (data.type === 'fail' || data.type === 'gone') {
+      adapter.loadStartedAt = 0;
+    }
     if (data.url) adapter.currentUrl = data.url;
     if (typeof data.canGoBack === 'boolean') {
       adapter.canGoBackState = data.canGoBack;
@@ -426,6 +443,28 @@
   // v ní skutečně je (URL, titulek, délka textu, viewport), zapíše
   // to do diagnostického logu a prázdnou/about:blank stránku jednou
   // znovu načte. Bez toho je bílá plocha na telefonu nediagnostikovatelná.
+  //
+  // Nativní eval vrací výsledek jako JSON řetězec a probe skript
+  // sám vrací JSON řetězec, takže result.value je dvakrát
+  // kódovaný JSON. Dřív se parsovalo jen jednou: probe byl
+  // řetězec, spread ho rozepsal po znacích ({"0":"{",...}),
+  // probe.href neexistovalo a každý zdravě načtený panel se
+  // vyhodnotil jako prázdný a znovu načetl (v logu 73×
+  // panel-probe-reload, i u stránky s 19 350 znaky textu).
+  function parseProbeResult(value) {
+    let probe = value;
+    for (let i = 0; i < 3 && typeof probe === 'string'; i++) {
+      try { probe = JSON.parse(probe); } catch { return {}; }
+    }
+    return probe && typeof probe === 'object' ? probe : {};
+  }
+  function isBlankProbe(probe) {
+    if (!probe.href || probe.href === 'about:blank') return true;
+    // Reload jen skutečně prázdnou stránku: načteno, žádný text
+    // a žádný composer. Stránka s textem/composerem se nikdy
+    // znovu nenačítá, i kdyby readyState ještě nebyl complete.
+    return probe.ready === 'complete' && !probe.text && !probe.composer;
+  }
   function scheduleProbe(adapter, delay = 6000) {
     const timer = setTimeout(async () => {
       try {
@@ -434,14 +473,14 @@
           script: `JSON.stringify({href: location.href, title: document.title,
             ready: document.readyState,
             text: (document.body?.innerText || '').trim().length,
+            composer: [...document.querySelectorAll(
+              'textarea, [contenteditable="true"], [contenteditable=""]')]
+              .some((el) => el.getBoundingClientRect().width > 80),
             w: window.innerWidth, h: window.innerHeight})`,
         }), 10000, `Probe panelu ${adapter.svc.name}`);
-        let probe = {};
-        try { probe = JSON.parse(result.value); } catch { /* ignore */ }
+        const probe = parseProbeResult(result.value);
         window.desktop?.log('panel-probe', { id: adapter.svc.id, ...probe });
-        const blank = !probe.href || probe.href === 'about:blank' ||
-          (probe.ready === 'complete' && !probe.text);
-        if (blank && !adapter.probeRetried) {
+        if (isBlankProbe(probe) && !adapter.probeRetried) {
           adapter.probeRetried = true;
           window.desktop?.log('panel-probe-reload', { id: adapter.svc.id });
           await plugin.loadUrl({ id: adapter.svc.id, url: adapter.currentUrl });
@@ -563,7 +602,11 @@
       }
     }
   }
-  setInterval(syncBounds, 250);
+  // Interval je jen pojistka (explicitní syncBounds volá
+  // applyVisible/setSendFront/back); setBounds se cachuje podle
+  // klíče, takže opakované volání nativně nic nepřekresluje ani
+  // nenačítá. Ve skryté aplikaci se přeskočí úplně.
+  setInterval(() => { if (!document.hidden) syncBounds(); }, 250);
   window.addEventListener('resize', syncBounds);
   window.addEventListener('orientationchange', syncBounds);
   if (window.visualViewport) {
@@ -812,5 +855,7 @@
     deliverOpenLink(data?.url);
   }).catch(() => {});
 
-  window.PolyMindMobile = { createView, syncBounds, setSendFront, platform, onOpenLink };
+  window.PolyMindMobile = { createView, syncBounds, setSendFront, platform, onOpenLink,
+    // Pro regresní test probe watchdogu (mobile-adapter.test.mjs).
+    _probe: { parseProbeResult, isBlankProbe } };
 })();

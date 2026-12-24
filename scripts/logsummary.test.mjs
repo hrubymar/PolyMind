@@ -119,4 +119,12 @@ assert.equal(isHeadingOnly({ blocks: 1, length: 801 }), false);
 assert.equal(isHeadingOnly({ blocks: 13, length: 86 }), false);
 assert.equal(isHeadingOnly({ blocks: 2, length: 164 }), false);
 
+// Doba načítání panelů: průměr/max v souhrnu.
+const loadSummary = buildLogSummary([
+  '2026-12-24 12:08:09 [info] panel-load-ms {"id":"muse","ms":1000,"host":"muse.ai"}',
+  '2026-12-24 12:08:20 [info] panel-load-ms {"id":"grok","ms":3000,"host":"grok.com"}',
+  '2026-12-24 12:08:21 [info] send-result {"service":"grok","ok":true,"via":"broadcast"}',
+].join('\n'), { labels, names });
+assert.match(loadSummary, /Panel loading: avg 2\.0 s, max 3\.0 s \(2 loads\)/);
+
 console.log('logsummary.test.mjs: OK');

@@ -829,3 +829,43 @@ test('reset panelu: zničit a vytvořit znovu od domovské stránky', async () =
   assert.equal(i18n.match(/resetPanel:/g).length, 16,
     'resetPanel ve všech 16 jazycích');
 });
+
+test('probe watchdog: načtená stránka se znovu nenačítá, prázdná ano', () => {
+  const { window } = makeWorld();
+  const { parseProbeResult, isBlankProbe } = window.PolyMindMobile._probe;
+  // Nativní eval vrací JSON řetězec a probe skript sám vrací JSON
+  // řetězec: result.value je dvakrát kódovaný. Dřív se parsovalo
+  // jen jednou, probe byl řetězec a zdravý panel (Muse, text
+  // 19350, ready interactive) se reloadoval — 73× v živém logu.
+  const healthy = JSON.stringify(JSON.stringify({
+    href: 'https://muse.ai/thread/x', title: 'Muse',
+    ready: 'interactive', text: 19350, composer: true, w: 423, h: 759,
+  }));
+  const probe = parseProbeResult(healthy);
+  assert.equal(probe.href, 'https://muse.ai/thread/x');
+  assert.equal(probe.text, 19350);
+  assert.equal(isBlankProbe(probe), false,
+    'načtená stránka s textem a composerem není prázdná');
+  // Jednou kódovaný i objektový tvar taky projde.
+  assert.equal(isBlankProbe(parseProbeResult(JSON.stringify({
+    href: 'https://claude.ai/', ready: 'complete', text: 500,
+    composer: true,
+  }))), false);
+  // Skutečně prázdná stránka: reload jednou ano.
+  assert.equal(isBlankProbe(parseProbeResult(JSON.stringify(
+    JSON.stringify({
+      href: 'https://claude.ai/', ready: 'complete', text: 0,
+      composer: false,
+    })))), true);
+  assert.equal(isBlankProbe({ href: 'about:blank', ready: 'complete',
+    text: 0, composer: false }), true);
+  assert.equal(isBlankProbe({}), true);
+  // Stránka jen s composerem (nový chat bez textu) není prázdná.
+  assert.equal(isBlankProbe({ href: 'https://chatgpt.com/',
+    ready: 'complete', text: 0, composer: true }), false);
+  // Ještě se načítající stránka bez textu se nereloaduje.
+  assert.equal(isBlankProbe({ href: 'https://grok.com/',
+    ready: 'loading', text: 0, composer: false }), false);
+  // Poškozený výsledek = prázdný probe, ne pád.
+  assert.equal(Object.keys(parseProbeResult('není json')).length, 0);
+});

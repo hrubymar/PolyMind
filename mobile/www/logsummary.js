@@ -57,6 +57,7 @@
     truncated: 'Only the end of the log was read; the beginning is missing.',
     styleChain: 'chain',
     styleDebate: 'debate',
+    panelLoad: 'Panel loading: avg {avg} s, max {max} s ({count} loads)',
   };
 
   function parseLine(line) {
@@ -114,6 +115,7 @@
 
     const lines = [];
     const stuck = [];
+    const loadMs = [];
     let turn = 0;
     let inRelay = false;
 
@@ -240,6 +242,11 @@
             (typeof entry.length === 'number'
               ? ` (${entry.length} ${labels.chars})` : ''));
           break;
+        case 'panel-load-ms':
+          if (typeof entry.ms === 'number' && entry.ms >= 0) {
+            loadMs.push(entry.ms);
+          }
+          break;
         default:
           break;
       }
@@ -247,6 +254,13 @@
 
     const out = [labels.title, ''];
     if (options.truncated) out.push(`⚠ ${labels.truncated}`, '');
+    if (loadMs.length) {
+      const avg = loadMs.reduce((a, b) => a + b, 0) / loadMs.length;
+      out.push(labels.panelLoad
+        .replace('{avg}', (avg / 1000).toFixed(1))
+        .replace('{max}', (Math.max(...loadMs) / 1000).toFixed(1))
+        .replace('{count}', String(loadMs.length)), '');
+    }
     if (!lines.length) {
       out.push(labels.noEvents);
       return out.join('\n');

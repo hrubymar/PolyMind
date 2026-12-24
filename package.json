@@ -45,7 +45,7 @@
     "predist:win": "node scripts/generate-icon.js",
     "start": "electron ."
   },
-  "version": "1.5.17",
+  "version": "1.5.18",
   "homepage": "https://github.com/hrubymar/PolyMind",
   "engines": {
     "node": ">=26"

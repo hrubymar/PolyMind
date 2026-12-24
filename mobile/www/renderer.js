@@ -318,6 +318,23 @@ function createPane(svc) {
   };
   view.addEventListener('did-navigate', rememberUrl);
   view.addEventListener('did-navigate-in-page', rememberUrl);
+  if (!IS_MOBILE) {
+    // Měření doby načtení panelu jako na mobilu (mobile.js):
+    // od začátku navigace po finish, přesměrování čas neresetuje.
+    let loadStartedAt = 0;
+    view.addEventListener('did-start-loading', () => {
+      if (!loadStartedAt) loadStartedAt = Date.now();
+    });
+    view.addEventListener('did-finish-load', () => {
+      if (!loadStartedAt) return;
+      let host = '';
+      try { host = new URL(view.getURL()).host; } catch { /* bez URL */ }
+      diag('panel-load-ms',
+        { id: svc.id, ms: Date.now() - loadStartedAt, host });
+      loadStartedAt = 0;
+    });
+    view.addEventListener('did-fail-load', () => { loadStartedAt = 0; });
+  }
   if (svc.id === 'muse') {
     view.addEventListener('did-finish-load', () => { lastMuseLoadAt = Date.now(); });
   }
@@ -636,7 +653,15 @@ function onShowToggle(svc, checked) {
   applyVisible();
   // Zobrazení panelu: marketingová landing se přesměruje na
   // login hned, cooldown z pollu ji nesmí zdržet.
-  if (checked) scheduleStatusPoll(svc, true);
+  if (checked) {
+    scheduleStatusPoll(svc, true);
+    // Usage se na mobilu obnovuje jen pro panel v popředí
+    // (refreshUsage), po přepnutí na něj tedy dohnat.
+    if (IS_MOBILE && (!usageState[svc.id] ||
+        Date.now() - (usageLastRefresh[svc.id] || 0) > 60000)) {
+      setTimeout(() => refreshUsage(svc), 1500);
+    }
+  }
 }
 
 // --- Otevřít odkaz v panelu (magic link z e-mailu) ------------------------
@@ -1092,6 +1117,7 @@ function summaryLabels() {
     truncated: t('sumTruncated'),
     styleChain: t('sumChain'),
     styleDebate: t('sumDebate'),
+    panelLoad: t('sumPanelLoad'),
   };
 }
 async function openLogSummary() {
@@ -3105,6 +3131,9 @@ function buildUsageScript(svc) {
 const usageRefreshing = new Set();
 async function refreshUsage(svc) {
   if (!svc.ai || !isEnabled(svc) || usageRefreshing.has(svc.id)) return;
+  // Na mobilu usage dotazy jen do panelu v popředí; panely na
+  // pozadí se doženou při přepnutí na ně (onShowToggle).
+  if (IS_MOBILE && svc.id !== mobileActiveId) return;
   const view = views[svc.id];
   if (!view || typeof view.executeJavaScript !== 'function') return;
   if (view.isCreated && !view.isCreated()) return;
@@ -3412,9 +3441,11 @@ function buildStatusScript() {
     });
   })()`;
 }
+const statusPollLastAt = {};
 async function pollPanelStatus(svc, forceSignIn = false) {
   if (!isEnabled(svc) || !views[svc.id]) return;
   if (views[svc.id].isCreated && !views[svc.id].isCreated()) return;
+  statusPollLastAt[svc.id] = Date.now();
   try {
     const raw = await views[svc.id].executeJavaScript(buildStatusScript());
     const data = typeof raw === 'string' ? JSON.parse(raw) : raw;
@@ -3499,7 +3530,20 @@ function scheduleStatusPoll(svc, forceSignIn = false) {
     () => pollPanelStatus(svc, forceSignIn), 900);
 }
 setInterval(() => {
-  for (const svc of SERVICES) pollPanelStatus(svc);
+  for (const svc of SERVICES) {
+    // Na mobilu status skript (těžký DOM scan) do panelů na
+    // pozadí jen jednou za 15 s: načítání front panelu nemá
+    // soutěžit s pollingem ostatních. Panel v popředí a panely,
+    // které právě generují (stavová tečka + all-done), dál 2,5 s.
+    // Jednorázový poll po navigaci (scheduleStatusPoll) běží vždy,
+    // takže přihlášení/signin redirect se nezpozdí.
+    if (IS_MOBILE && svc.id !== mobileActiveId &&
+        panelState[svc.id]?.state !== 'generating' &&
+        Date.now() - (statusPollLastAt[svc.id] || 0) < 15000) {
+      continue;
+    }
+    pollPanelStatus(svc);
+  }
 }, 2500);
 
 // Po odeslání hlídat, až všechny vybrané AI doběhnou, a poslat
