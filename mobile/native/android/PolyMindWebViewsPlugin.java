@@ -2070,10 +2070,10 @@ public class PolyMindWebViewsPlugin extends Plugin {
                         // podvržený redirect podstrčil cizí APK
                         // (validateApk by ho sice chytil na balíčku,
                         // ale stahovat se vůbec nemá).
-                        Uri hop = Uri.parse(downloadUrl);
-                        String hopHost = hop.getHost() == null ? ""
-                                : hop.getHost().toLowerCase(Locale.US);
-                        if (!"https".equals(hop.getScheme())
+                        Uri hopUri = Uri.parse(downloadUrl);
+                        String hopHost = hopUri.getHost() == null ? ""
+                                : hopUri.getHost().toLowerCase(Locale.US);
+                        if (!"https".equals(hopUri.getScheme())
                                 || !(hopHost.equals("github.com")
                                     || hopHost.equals("api.github.com")
                                     || hopHost.endsWith(
