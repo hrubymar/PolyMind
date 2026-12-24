@@ -1423,14 +1423,18 @@ public class PolyMindWebViewsPlugin extends Plugin {
         String version = call.getString("version", "");
         // Velikost chodí jako text: číslo z JS Capacitor getLong
         // ztrácel a expected bylo vždy 0.
-        long expectedSize = 0L;
+        long parsedSize = 0L;
         try {
-            expectedSize = Long.parseLong(
+            parsedSize = Long.parseLong(
                     call.getString("size", "0"));
         } catch (Exception ignored) {
             Long size = call.getLong("size", 0L);
-            expectedSize = size != null ? size : 0L;
+            parsedSize = size != null ? size : 0L;
         }
+        // Lambda níže smí zachytit jen final/effectively-final
+        // proměnnou; přiřazení v try/catch by kompilaci shodilo
+        // (build 1.5.14), proto finální kopie.
+        final long expectedSize = parsedSize;
         if (url == null || !(url.startsWith("https://github.com/")
                 || url.startsWith("https://api.github.com/"))) {
             call.reject("invalid update url");
