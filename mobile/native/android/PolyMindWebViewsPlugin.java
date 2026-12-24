@@ -12,6 +12,7 @@ import android.content.Intent;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
+import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Handler;
@@ -20,6 +21,7 @@ import android.os.Environment;
 import android.os.Message;
 import android.provider.MediaStore;
 import android.provider.Settings;
+import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.webkit.CookieManager;
@@ -36,6 +38,7 @@ import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 
@@ -43,6 +46,7 @@ import androidx.core.app.ActivityCompat;
 import androidx.core.app.NotificationCompat;
 import androidx.core.content.ContextCompat;
 import androidx.core.content.FileProvider;
+import androidx.webkit.ScriptHandler;
 import androidx.webkit.UserAgentMetadata;
 import androidx.webkit.WebSettingsCompat;
 import androidx.webkit.WebViewCompat;
@@ -75,6 +79,8 @@ import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -92,7 +98,24 @@ public class PolyMindWebViewsPlugin extends Plugin {
     private static final long EVAL_TIMEOUT_MS = 45000;
 
     private final Map<String, WebView> views = new HashMap<>();
-    private final Map<String, WebView> popups = new HashMap<>();
+    // Zásobník popupů per panel: vnořený popup (OAuth v OAuth)
+    // nesmí zničit předchozí bez návratu. Každý popup má vlastní
+    // kontejner se zavíracím tlačítkem, protože stránka bez
+    // window.close() by jinak uživatele uvěznila.
+    private static class Popup {
+        final FrameLayout container;
+        final WebView view;
+        Popup(FrameLayout container, WebView view) {
+            this.container = container;
+            this.view = view;
+        }
+    }
+    private final Map<String, java.util.List<Popup>> popups = new HashMap<>();
+    private final Map<WebView, ScriptHandler> documentStartScripts =
+            new HashMap<>();
+    // Vlastník každého běžícího eval, aby destroy panelu jeho
+    // evaly odmítl hned, ne až po 45s timeoutu.
+    private final Map<String, String> evalOwners = new HashMap<>();
     // Přihlašovací vstup per panel (Copilot): blokace obchodu
     // panel vrátí sem místo ponechání na landing stránce.
     private final Map<String, String> signInUrls = new HashMap<>();
@@ -124,10 +147,24 @@ public class PolyMindWebViewsPlugin extends Plugin {
     private File pendingInstallApk;
     private String pendingInstallVersion;
     private PermissionRequest pendingPermissionRequest;
+    // Stažené APK čekající na instalaci se pamatuje i přes zabití
+    // procesu, ale jen krátce: po limitu se nabídka zahodí, aby
+    // instalátor nepřekvapivě nevyskočil o hodiny později.
+    private static final long PENDING_INSTALL_TTL_MS = 30 * 60 * 1000L;
+    private static final String PREFS = "polymind-update";
+    // Zápis logu přes jedno vlákno + zámek: řádky se neprolínají
+    // a rotace/čtení neběží souběžně se zápisem.
+    private final ExecutorService logExecutor =
+            Executors.newSingleThreadExecutor();
+    private final Object logLock = new Object();
+    // Poslední doručený magic link (dedupe redelivery intentu).
+    private static String lastOpenLinkHash;
+    private static long lastOpenLinkAt;
 
     @Override
     public void load() {
         instance = this;
+        restorePendingInstall();
         // Odkaz z intentu, který dorazil před načtením pluginu
         // (studený start z e-mailu): poslat jako retained event,
         // Capacitor ho doručí, až si JS vrstva přidá listener.
@@ -149,9 +186,56 @@ public class PolyMindWebViewsPlugin extends Plugin {
             String version = pendingInstallVersion;
             pendingInstallApk = null;
             pendingInstallVersion = null;
+            clearPendingInstallPrefs();
             nativeLog("update-install",
                     "permission granted, launching installer " + version);
             launchInstaller(apk, version);
+        }
+    }
+
+    private android.content.SharedPreferences updatePrefs() {
+        return getContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+    }
+
+    private void persistPendingInstall(File apk, String version) {
+        updatePrefs().edit()
+                .putString("apk", apk.getAbsolutePath())
+                .putString("version", version)
+                .putLong("at", System.currentTimeMillis())
+                .apply();
+    }
+
+    private void clearPendingInstallPrefs() {
+        updatePrefs().edit().clear().apply();
+    }
+
+    // Po zabití procesu (třeba v nastavení oprávnění) nabídnout
+    // stažené APK znovu přes updateStatus – tlačítko v UI, ne
+    // překvapivý instalátor. Po TTL nabídku zahodit.
+    private void restorePendingInstall() {
+        try {
+            android.content.SharedPreferences prefs = updatePrefs();
+            String path = prefs.getString("apk", null);
+            if (path == null) return;
+            long at = prefs.getLong("at", 0);
+            File apk = new File(path);
+            if (System.currentTimeMillis() - at > PENDING_INSTALL_TTL_MS
+                    || !apk.exists()) {
+                clearPendingInstallPrefs();
+                nativeLog("update-install", "pending install expired");
+                return;
+            }
+            pendingInstallApk = apk;
+            pendingInstallVersion = prefs.getString("version", "");
+            nativeLog("update-install",
+                    "pending install restored " + pendingInstallVersion);
+            // JS vrstva po startu tlačítko ukáže podle fáze;
+            // installer-opened = „nainstalovat staženou verzi“.
+            mainHandler.postDelayed(() -> emitUpdateStatus(
+                    canInstallPackages() ? "installer-opened"
+                            : "needs-permission",
+                    pendingInstallVersion, 100, null), 1500);
+        } catch (Exception ignored) {
         }
     }
 
@@ -173,6 +257,7 @@ public class PolyMindWebViewsPlugin extends Plugin {
                 PluginCall call;
                 synchronized (pendingEvals) {
                     call = pendingEvals.remove(callId);
+                    evalOwners.remove(callId);
                 }
                 if (call == null) return;
                 if (data.optBoolean("ok")) {
@@ -185,6 +270,106 @@ public class PolyMindWebViewsPlugin extends Plugin {
             } catch (Exception ignored) {
                 // Poškozená zpráva z stránky; eval doběhne do timeoutu.
             }
+        }
+    }
+
+    // Do logu nikdy celá URL: query/fragment (a někdy i cesta)
+    // nesou magic-link tokeny, OAuth kódy a session parametry.
+    // Loguje se jen scheme + host, diagnostice to stačí.
+    private static String safeUrl(String url) {
+        if (url == null) return "";
+        try {
+            Uri uri = Uri.parse(url);
+            String scheme = uri.getScheme();
+            String host = uri.getHost();
+            if (scheme == null) return "(bez schématu)";
+            return host != null ? scheme + "://" + host : scheme + ":";
+        } catch (Exception e) {
+            return "(neplatná URL)";
+        }
+    }
+
+    private static String safeUrl(Uri uri) {
+        return uri == null ? "" : safeUrl(uri.toString());
+    }
+
+    // Kamera/mikrofon jen pro známé služby a jejich přihlašovací
+    // hosty. Libovolná stránka, na kterou panel zabloudí (odkaz
+    // z odpovědi AI), nesmí dostat grant jen proto, že aplikace
+    // oprávnění má.
+    private static final String[] MEDIA_HOST_SUFFIXES = {
+        "grok.com", "x.ai", "x.com", "twitter.com",
+        "muse.ai", "cursor.com", "cursor.sh",
+        "claude.ai", "anthropic.com",
+        "chatgpt.com", "openai.com",
+        "kimi.ai", "moonshot.cn", "deepseek.com",
+        "gemini.google.com", "accounts.google.com",
+        "copilot.com", "microsoft.com", "microsoftonline.com",
+        "live.com", "github.com", "githubusercontent.com",
+        "azure.com", "visualstudio.com",
+        "apple.com", "facebook.com",
+    };
+
+    private static boolean isMediaOriginAllowed(Uri origin) {
+        if (origin == null || !"https".equals(origin.getScheme())) {
+            return false;
+        }
+        String host = origin.getHost();
+        if (host == null) return false;
+        host = host.toLowerCase(Locale.US);
+        for (String suffix : MEDIA_HOST_SUFFIXES) {
+            if (host.equals(suffix) || host.endsWith("." + suffix)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private Popup topPopup(String id) {
+        java.util.List<Popup> stack = popups.get(id);
+        return stack == null || stack.isEmpty()
+                ? null : stack.get(stack.size() - 1);
+    }
+
+
+
+    // Zavřít jeden popup (tlačítko, Zpět, window.close, obchod,
+    // pád rendereru) a odhalit předchozí popup téhož panelu,
+    // jinak panel. Musí běžet na UI vlákně.
+    private void closePopup(String id, Popup popup, String via) {
+        java.util.List<Popup> stack = popups.get(id);
+        if (stack != null) {
+            stack.remove(popup);
+            if (stack.isEmpty()) popups.remove(id);
+        }
+        ViewGroup parent = (ViewGroup) popup.container.getParent();
+        if (parent != null) parent.removeView(popup.container);
+        popup.view.stopLoading();
+        popup.view.destroy();
+        CookieManager.getInstance().flush();
+        nativeLog("panel-popup-close", id + " via=" + via);
+        Popup next = topPopup(id);
+        WebView panel = views.get(id);
+        if (next != null) {
+            // Předchozí popup se vrací na místo panelu.
+            if (panel != null
+                    && panel.getLayoutParams()
+                        instanceof FrameLayout.LayoutParams) {
+                next.container.setLayoutParams(new FrameLayout.LayoutParams(
+                        (FrameLayout.LayoutParams) panel.getLayoutParams()));
+            }
+            next.container.setVisibility(View.VISIBLE);
+            next.container.setTranslationZ(id.equals(frontId)
+                    ? Z_FRONT_POPUP : Z_BACKGROUND_POPUP);
+            if (id.equals(frontId)) next.container.bringToFront();
+        } else if (panel != null) {
+            if (id.equals(frontId)) {
+                panel.setTranslationZ(Z_FRONT);
+                panel.bringToFront();
+            } else {
+                panel.setTranslationZ(Z_BACKGROUND);
+            }
+            emitNavigation(id, "finish", panel.getUrl());
         }
     }
 
@@ -214,7 +399,32 @@ public class PolyMindWebViewsPlugin extends Plugin {
     private static final Pattern CHROME_VERSION =
             Pattern.compile("Chrome/([0-9]+(?:\\.[0-9]+)*)");
 
+    // Model z mobilního UA: „(Linux; Android 15; SM-S921B Build/…)“.
+    private static String modelFromUserAgent(String ua) {
+        Matcher m = Pattern.compile(
+                "Android [0-9.]+;\\s*([^;)]+)").matcher(ua);
+        if (!m.find()) return null;
+        String model = m.group(1).trim();
+        int build = model.indexOf(" Build/");
+        if (build > 0) model = model.substring(0, build).trim();
+        return model.isEmpty() ? null : model;
+    }
+
+    private static String androidVersionFromUserAgent(String ua) {
+        Matcher m = Pattern.compile("Android ([0-9]+(?:\\.[0-9]+)*)")
+                .matcher(ua);
+        if (!m.find()) return null;
+        String version = m.group(1);
+        while (version.split("\\.").length < 3) version += ".0";
+        return version;
+    }
+
     private void applyBrowserIdentity(WebView view, String userAgent) {
+        applyBrowserIdentity(view, userAgent, 5);
+    }
+
+    private void applyBrowserIdentity(WebView view, String userAgent,
+                                      int touchPoints) {
         if (userAgent != null && !userAgent.isEmpty()) {
             view.getSettings().setUserAgentString(userAgent);
         }
@@ -244,8 +454,14 @@ public class PolyMindWebViewsPlugin extends Plugin {
                         .setMobile(mobile)
                         .setWow64(false);
                 if (mobile) {
-                    builder.setPlatformVersion("14.0.0")
-                            .setModel("Pixel 8");
+                    // Skutečný model/verze Androidu z UA enginu;
+                    // tvrdit cizí model na jiném zařízení je otisk.
+                    String model = modelFromUserAgent(ua);
+                    String platformVersion = androidVersionFromUserAgent(ua);
+                    if (platformVersion != null) {
+                        builder.setPlatformVersion(platformVersion);
+                    }
+                    if (model != null) builder.setModel(model);
                 } else {
                     builder.setArchitecture("x86").setBitness(64);
                 }
@@ -278,11 +494,13 @@ public class PolyMindWebViewsPlugin extends Plugin {
                 String script = "(function(){try{"
                         // Desktop identita nesmí prozradit dotykové
                         // zařízení (Microsoft podle toho posílá
-                        // mobil do appstore místo Copilot chatu).
-                        + (mobile ? "" :
-                            "try{Object.defineProperty(Navigator.prototype,"
-                            + "'maxTouchPoints',{get:function(){return 0;},"
-                            + "configurable:true});}catch(e){}")
+                        // mobil do appstore místo Copilot chatu);
+                        // mobilní identita naopak vrací skutečný
+                        // počet dotyků, i po přepnutí zpět.
+                        + "try{Object.defineProperty(Navigator.prototype,"
+                        + "'maxTouchPoints',{get:function(){return "
+                        + (mobile ? Math.max(1, touchPoints) : 0)
+                        + ";},configurable:true});}catch(e){}" 
                         + "var brands=[{brand:'Chromium',version:'" + major
                         + "'},{brand:'Google Chrome',version:'" + major
                         + "'},{brand:'Not-A.Brand',version:'99'}];"
@@ -292,9 +510,16 @@ public class PolyMindWebViewsPlugin extends Plugin {
                         + "return Promise.resolve({brands:brands,mobile:"
                         + mobile + ",platform:'"
                         + (mobile ? "Android" : "Linux")
-                        + "',platformVersion:'" + (mobile ? "14.0.0" : "")
+                        + "',platformVersion:'" + (mobile
+                            ? String.valueOf(
+                                androidVersionFromUserAgent(ua) == null
+                                    ? "" : androidVersionFromUserAgent(ua))
+                            : "")
                         + "',architecture:'" + (mobile ? "" : "x86")
-                        + "',model:'" + (mobile ? "Pixel 8" : "")
+                        + "',model:'" + (mobile
+                            ? String.valueOf(modelFromUserAgent(ua) == null
+                                ? "" : modelFromUserAgent(ua).replace("'", ""))
+                            : "")
                         + "',uaFullVersion:'" + fullVersion + "',"
                         + "fullVersionList:brands.map(function(b){return "
                         + "{brand:b.brand,version:b.version+'.0.0.0'};}),"
@@ -317,8 +542,23 @@ public class PolyMindWebViewsPlugin extends Plugin {
                         + "h.set('X-Requested-With','');init.headers=h;}"
                         + "catch(e){}return fetchOrig.call(this,input,init);};}"
                         + "}}catch(e){}})();";
-                WebViewCompat.addDocumentStartJavaScript(view, script,
-                        new HashSet<>(java.util.Collections.singletonList("*")));
+                // Starý document-start skript se musí odebrat,
+                // jinak se při každém přepnutí UA hromadí a starší
+                // (desktopový maxTouchPoints) může přebít nový.
+                ScriptHandler previous = documentStartScripts.remove(view);
+                if (previous != null) {
+                    try { previous.remove(); } catch (Exception ignored) {}
+                }
+                documentStartScripts.put(view,
+                        WebViewCompat.addDocumentStartJavaScript(view, script,
+                        new HashSet<>(java.util.Collections.singletonList("*"))));
+                // Aktuální stránka: document-start platí až pro
+                // další dokument, maxTouchPoints srovnat hned.
+                view.evaluateJavascript(
+                        "try{Object.defineProperty(Navigator.prototype,"
+                        + "'maxTouchPoints',{get:function(){return "
+                        + (mobile ? Math.max(1, touchPoints) : 0)
+                        + ";},configurable:true});}catch(e){}", null);
             }
         } catch (Exception e) {
             nativeLog("document-start-failed", String.valueOf(e.getMessage()));
@@ -327,6 +567,11 @@ public class PolyMindWebViewsPlugin extends Plugin {
 
     private WebView makePanelWebView(String id, String userAgent,
                                      boolean popup) {
+        return makePanelWebView(id, userAgent, popup, 5);
+    }
+
+    private WebView makePanelWebView(String id, String userAgent,
+                                     boolean popup, int touchPoints) {
         WebView view = new WebView(getActivity());
         WebSettings settings = view.getSettings();
         settings.setJavaScriptEnabled(true);
@@ -341,7 +586,7 @@ public class PolyMindWebViewsPlugin extends Plugin {
         settings.setUseWideViewPort(true);
         settings.setAllowFileAccess(false);
         settings.setAllowContentAccess(true);
-        applyBrowserIdentity(view, userAgent);
+        applyBrowserIdentity(view, userAgent, touchPoints);
         CookieManager cookies = CookieManager.getInstance();
         cookies.setAcceptCookie(true);
         cookies.setAcceptThirdPartyCookies(view, true);
@@ -352,10 +597,51 @@ public class PolyMindWebViewsPlugin extends Plugin {
         view.setWebChromeClient(new PanelChromeClient(id));
         view.setDownloadListener((downloadUrl, userAgentDl, contentDisposition,
                                   mimeType, contentLength) -> {
-            try {
-                Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(downloadUrl));
-                getActivity().startActivity(intent);
-            } catch (Exception ignored) {
+            Uri uri = Uri.parse(downloadUrl == null ? "" : downloadUrl);
+            String scheme = uri.getScheme();
+            if (!"http".equals(scheme) && !"https".equals(scheme)) {
+                nativeLog("download-blocked",
+                        id + " " + safeUrl(uri) + " scheme=" + scheme);
+                return;
+            }
+            nativeLog("download", id + " " + safeUrl(uri)
+                    + " mime=" + mimeType);
+            boolean apk = "application/vnd.android.package-archive"
+                    .equals(mimeType)
+                    || (uri.getPath() != null
+                        && uri.getPath().toLowerCase(Locale.US)
+                            .endsWith(".apk"));
+            String host = uri.getHost() == null ? ""
+                    : uri.getHost().toLowerCase(Locale.US);
+            boolean trustedApkHost = host.equals("github.com")
+                    || host.equals("api.github.com")
+                    || host.endsWith(".githubusercontent.com");
+            Runnable open = () -> {
+                try {
+                    Intent intent = new Intent(Intent.ACTION_VIEW, uri);
+                    getActivity().startActivity(intent);
+                } catch (Exception e) {
+                    nativeLog("download-failed",
+                            id + " " + safeUrl(uri) + " " + e.getMessage());
+                }
+            };
+            if (apk && !trustedApkHost) {
+                // APK z cizí domény nikdy bez potvrzení uživatele.
+                boolean cs = Locale.getDefault().getLanguage()
+                        .startsWith("cs");
+                new AlertDialog.Builder(getActivity())
+                        .setTitle(cs ? "Stáhnout aplikaci?"
+                                : "Download an app?")
+                        .setMessage((cs
+                                ? "Stránka chce stáhnout instalační balíček (APK) z "
+                                : "This page wants to download an app package (APK) from ")
+                                + host + ".")
+                        .setPositiveButton(cs ? "Stáhnout" : "Download",
+                                (dialog, which) -> open.run())
+                        .setNegativeButton(android.R.string.cancel, null)
+                        .show();
+            } else {
+                open.run();
             }
         });
         view.setBackgroundColor(0xFF0B0E17);
@@ -384,12 +670,20 @@ public class PolyMindWebViewsPlugin extends Plugin {
             call.reject("missing id");
             return;
         }
+        int touchPoints = call.getInt("touchPoints", 5);
         getActivity().runOnUiThread(() -> {
-            if (views.containsKey(id)) {
+            WebView existing = views.get(id);
+            if (existing != null) {
+                // Panel už existuje (reset race): doběhnout na
+                // požadovanou URL, ne zůstat na staré.
+                if (url != null && !url.equals(existing.getUrl())) {
+                    existing.loadUrl(url);
+                }
                 call.resolve();
                 return;
             }
-            WebView view = makePanelWebView(id, userAgent, false);
+            WebView view = makePanelWebView(id, userAgent, false,
+                    touchPoints);
             view.setVisibility(View.GONE);
             FrameLayout content = getActivity().findViewById(android.R.id.content);
             // Plná velikost hned při vytvoření: stránka načtená do
@@ -405,16 +699,45 @@ public class PolyMindWebViewsPlugin extends Plugin {
     }
 
     private void nativeLog(String event, String data) {
-        new Thread(() -> {
-            try {
-                String time = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss",
-                        Locale.US).format(new Date());
-                try (FileWriter writer = new FileWriter(logFile(), true)) {
-                    writer.write(time + " [info] " + event + " " + data + "\n");
+        writeLogLine("info", event, data);
+    }
+
+    // Jediná cesta zápisu logu: jedno vlákno, zámek, rotace se
+    // zachováním druhé poloviny, zalomení v datech se neutralizuje,
+    // aby se řádky neprolínaly ani nefalšovaly.
+    private void writeLogLine(String level, String event, String data) {
+        String safeEvent = String.valueOf(event)
+                .replaceAll("[\r\n]+", " ");
+        String safeData = String.valueOf(data)
+                .replaceAll("[\r\n]+", " ");
+        logExecutor.execute(() -> {
+            synchronized (logLock) {
+                try {
+                    File file = logFile();
+                    rotateLogIfNeeded(file);
+                    String time = new SimpleDateFormat(
+                            "yyyy-MM-dd HH:mm:ss", Locale.US)
+                            .format(new Date());
+                    try (FileWriter writer = new FileWriter(file, true)) {
+                        writer.write(time + " [" + level + "] "
+                                + safeEvent + " " + safeData + "\n");
+                    }
+                } catch (Exception ignored) {
                 }
-            } catch (Exception ignored) {
             }
-        }).start();
+        });
+    }
+
+    // Rotace: zachovat druhou polovinu (od nejbližšího zalomení),
+    // ne vynulovat celý log právě když se něco děje.
+    private void rotateLogIfNeeded(File file) throws Exception {
+        if (!file.exists() || file.length() <= 1024 * 1024) return;
+        byte[] bytes = java.nio.file.Files.readAllBytes(file.toPath());
+        int from = bytes.length / 2;
+        while (from < bytes.length && bytes[from] != '\n') from++;
+        if (from < bytes.length) from++;
+        java.nio.file.Files.write(file.toPath(),
+                java.util.Arrays.copyOfRange(bytes, from, bytes.length));
     }
 
     private class PanelClient extends WebViewClient {
@@ -648,7 +971,7 @@ public class PolyMindWebViewsPlugin extends Plugin {
         private void recoverFromStore(WebView view, String target,
                                       String via) {
             nativeLog("panel-store-blocked",
-                    id + " " + target + " via=" + via
+                    id + " " + safeUrl(target) + " via=" + via
                             + (popup ? " popup" : ""));
             view.stopLoading();
             long now = System.currentTimeMillis();
@@ -657,10 +980,14 @@ public class PolyMindWebViewsPlugin extends Plugin {
             history.removeIf(at -> now - at > 10 * 60 * 1000L);
             String signInUrl = signInUrls.get(id);
             if (popup) {
-                ViewGroup parent = (ViewGroup) view.getParent();
-                if (parent != null) parent.removeView(view);
-                popups.values().remove(view);
-                view.destroy();
+                Popup owner = null;
+                java.util.List<Popup> stack = popups.get(id);
+                if (stack != null) {
+                    for (Popup candidate : stack) {
+                        if (candidate.view == view) owner = candidate;
+                    }
+                }
+                if (owner != null) closePopup(id, owner, "store");
             }
             if (signInUrl == null || history.size() >= 3) {
                 nativeLog("panel-store-recovery-skipped",
@@ -697,11 +1024,23 @@ public class PolyMindWebViewsPlugin extends Plugin {
                     || scheme.equals("blob")) {
                 return false;
             }
-            // mailto:, tel:, intent: a podobné patří do jiných aplikací.
+            // Do jiných aplikací jen známá schémata a jen po
+            // uživatelském gestu: stránka nesmí sama (redirect,
+            // skript) otevírat cizí aplikace ani intent:// útoky.
+            boolean known = scheme.equals("mailto") || scheme.equals("tel")
+                    || scheme.equals("sms") || scheme.equals("smsto");
+            if (!known || !request.hasGesture()) {
+                nativeLog("external-scheme-blocked",
+                        id + " scheme=" + scheme
+                                + " gesture=" + request.hasGesture());
+                return true;
+            }
             try {
                 Intent intent = new Intent(Intent.ACTION_VIEW, request.getUrl());
                 getActivity().startActivity(intent);
-            } catch (Exception ignored) {
+            } catch (Exception e) {
+                nativeLog("external-scheme-failed",
+                        id + " scheme=" + scheme + " " + e.getMessage());
             }
             return true;
         }
@@ -709,7 +1048,7 @@ public class PolyMindWebViewsPlugin extends Plugin {
         @Override
         public void onPageStarted(WebView view, String url, Bitmap favicon) {
             nativeLog(popup ? "panel-popup-started" : "panel-page-started",
-                    id + " " + url);
+                    id + " " + safeUrl(url));
             // Serverový redirect na obchod shouldOverrideUrlLoading
             // mine – zachytit aspoň tady a vrátit panel na login.
             if (url != null && isStoreUrl(Uri.parse(url))) {
@@ -729,7 +1068,7 @@ public class PolyMindWebViewsPlugin extends Plugin {
         @Override
         public void onPageFinished(WebView view, String url) {
             nativeLog("panel-page-finished",
-                    id + " " + url + " title=" + view.getTitle()
+                    id + " " + safeUrl(url) + " title=" + view.getTitle()
                             + " progress=" + view.getProgress());
             CookieManager.getInstance().flush();
             if (!popup) emitNavigation(id, "finish", url);
@@ -738,20 +1077,36 @@ public class PolyMindWebViewsPlugin extends Plugin {
         @Override
         public void onReceivedError(WebView view, WebResourceRequest request,
                                     WebResourceError error) {
-            nativeLog("panel-page-error", id + " " + request.getUrl()
+            String description = String.valueOf(error.getDescription());
+            nativeLog("panel-page-error", id + " " + safeUrl(request.getUrl())
                     + " code=" + error.getErrorCode()
-                    + " " + error.getDescription()
+                    + " " + description
                     + " mainFrame=" + request.isForMainFrame());
+            // ERR_ABORTED = navigaci zrušila nová navigace/redirect,
+            // ne chyba stránky; chybová stránka by přebila tu novou.
+            if (description.contains("ERR_ABORTED")) return;
+            String failedUrl = request.getUrl().toString();
+            if (failedUrl.startsWith("about:") || failedUrl.startsWith("data:")) {
+                return;
+            }
             if (request.isForMainFrame()) {
                 if (!popup) {
-                    emitNavigation(id, "fail", request.getUrl().toString());
+                    emitNavigation(id, "fail", failedUrl);
                 }
-                String failedUrl = request.getUrl().toString();
+                boolean cs = Locale.getDefault().getLanguage()
+                        .startsWith("cs");
+                String escaped = failedUrl.replace("&", "&amp;")
+                        .replace("<", "&lt;").replace(">", "&gt;")
+                        .replace("\"", "&quot;").replace("'", "&#39;");
                 String html = "<html><body style='background:#0b0e17;color:#e8eaf0;"
                         + "font-family:sans-serif;padding:24px'>"
-                        + "<h3>Stránku se nepodařilo načíst</h3><p>"
-                        + failedUrl + "</p><p><a style='color:#7dd3fc' href='"
-                        + failedUrl + "'>Zkusit znovu</a></p></body></html>";
+                        + "<h3>" + (cs ? "Stránku se nepodařilo načíst"
+                                : "The page could not be loaded")
+                        + "</h3><p>" + safeUrl(failedUrl)
+                        + "</p><p><a style='color:#7dd3fc' href='"
+                        + escaped + "'>"
+                        + (cs ? "Zkusit znovu" : "Try again")
+                        + "</a></p></body></html>";
                 view.loadDataWithBaseURL(failedUrl, html,
                         "text/html", "utf-8", null);
             }
@@ -761,21 +1116,32 @@ public class PolyMindWebViewsPlugin extends Plugin {
         public void onReceivedHttpError(WebView view,
                 WebResourceRequest request, WebResourceResponse response) {
             if (request.isForMainFrame()) {
-                nativeLog("panel-http-error", id + " " + request.getUrl()
+                nativeLog("panel-http-error", id + " " + safeUrl(request.getUrl())
                         + " status=" + response.getStatusCode());
             }
         }
 
         @Override
         public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+            nativeLog("panel-render-gone", id + (popup ? " popup" : ""));
+            if (popup) {
+                java.util.List<Popup> stack = popups.get(id);
+                Popup owner = null;
+                if (stack != null) {
+                    for (Popup candidate : stack) {
+                        if (candidate.view == view) owner = candidate;
+                    }
+                }
+                if (owner != null) {
+                    closePopup(id, owner, "render-gone");
+                    return true;
+                }
+            }
             ViewGroup parent = (ViewGroup) view.getParent();
             if (parent != null) parent.removeView(view);
-            if (popup) {
-                popups.values().remove(view);
-            } else {
-                views.remove(id);
-                emitNavigation(id, "gone", null);
-            }
+            views.remove(id);
+            rejectPendingEvals(id, "panel renderer gone: " + id);
+            emitNavigation(id, "gone", null);
             view.destroy();
             return true;
         }
@@ -797,8 +1163,37 @@ public class PolyMindWebViewsPlugin extends Plugin {
             // window.opener/postMessage a window.close() ho zavře
             // zpět do panelu. Dřív se popup adresa jen načetla do
             // téhož panelu, čímž se opener vazba ztratila.
+            // Popup jde na zásobník (vnořený nezničí předchozí)
+            // a má vlastní zavírací tlačítko pro stránky bez
+            // window.close().
             String ua = view.getSettings().getUserAgentString();
             WebView child = makePanelWebView(id, ua, true);
+            FrameLayout container = new FrameLayout(getActivity());
+            container.setBackgroundColor(0xFF0B0E17);
+            container.setOutlineProvider(null);
+            container.addView(child, new FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT));
+            boolean cs = Locale.getDefault().getLanguage().startsWith("cs");
+            Button close = new Button(getActivity());
+            close.setText("✕");
+            close.setContentDescription(cs ? "Zavřít" : "Close");
+            close.setTextColor(Color.WHITE);
+            close.setBackgroundColor(0xCC1B2133);
+            float density = getContext().getResources()
+                    .getDisplayMetrics().density;
+            FrameLayout.LayoutParams closeParams =
+                    new FrameLayout.LayoutParams(
+                            Math.round(48 * density),
+                            Math.round(48 * density));
+            closeParams.gravity = Gravity.TOP | Gravity.END;
+            closeParams.topMargin = Math.round(8 * density);
+            closeParams.rightMargin = Math.round(8 * density);
+            container.addView(close, closeParams);
+            Popup popup = new Popup(container, child);
+            close.setOnClickListener(
+                    v -> closePopup(id, popup, "button"));
+
             FrameLayout content = getActivity()
                     .findViewById(android.R.id.content);
             FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(
@@ -812,23 +1207,25 @@ public class PolyMindWebViewsPlugin extends Plugin {
                 params.leftMargin = panelParams.leftMargin;
                 params.topMargin = panelParams.topMargin;
             }
-            content.addView(child, params);
+            // Předchozí popup zůstává živý pod novým (návrat po
+            // zavření), jen se schová, ať nebere kliky.
+            Popup previous = topPopup(id);
+            if (previous != null) {
+                previous.container.setVisibility(View.GONE);
+            }
+            content.addView(container, params);
             // Dopředu jen popup aktivního panelu; popup panelu na
             // pozadí (např. dev panel po přepnutí na AI) musí
             // zůstat pod aktivním panelem.
             if (id.equals(frontId)) {
-                child.setTranslationZ(Z_FRONT_POPUP);
-                child.bringToFront();
+                container.setTranslationZ(Z_FRONT_POPUP);
+                container.bringToFront();
             } else {
-                child.setTranslationZ(Z_BACKGROUND_POPUP);
+                container.setTranslationZ(Z_BACKGROUND_POPUP);
             }
-            WebView previous = popups.put(id, child);
-            if (previous != null && previous != child) {
-                ViewGroup parent = (ViewGroup) previous.getParent();
-                if (parent != null) parent.removeView(previous);
-                previous.destroy();
-            }
-            nativeLog("panel-popup-open", id);
+            popups.computeIfAbsent(id, k -> new ArrayList<>()).add(popup);
+            nativeLog("panel-popup-open", id
+                    + " depth=" + popups.get(id).size());
             WebView.WebViewTransport transport =
                     (WebView.WebViewTransport) resultMsg.obj;
             transport.setWebView(child);
@@ -838,23 +1235,19 @@ public class PolyMindWebViewsPlugin extends Plugin {
 
         @Override
         public void onCloseWindow(WebView window) {
-            ViewGroup parent = (ViewGroup) window.getParent();
-            if (parent != null) parent.removeView(window);
-            popups.values().remove(window);
-            window.destroy();
-            CookieManager.getInstance().flush();
-            nativeLog("panel-popup-close", id);
-            WebView panel = views.get(id);
-            if (panel != null) {
-                // Zavření popupu panelu na pozadí nesmí ten panel
-                // vytáhnout přes aktivní panel.
-                if (id.equals(frontId)) {
-                    panel.setTranslationZ(Z_FRONT);
-                    panel.bringToFront();
-                } else {
-                    panel.setTranslationZ(Z_BACKGROUND);
+            java.util.List<Popup> stack = popups.get(id);
+            Popup owner = null;
+            if (stack != null) {
+                for (Popup candidate : stack) {
+                    if (candidate.view == window) owner = candidate;
                 }
-                emitNavigation(id, "finish", panel.getUrl());
+            }
+            if (owner != null) {
+                closePopup(id, owner, "window-close");
+            } else {
+                ViewGroup parent = (ViewGroup) window.getParent();
+                if (parent != null) parent.removeView(window);
+                window.destroy();
             }
         }
 
@@ -878,6 +1271,15 @@ public class PolyMindWebViewsPlugin extends Plugin {
 
         @Override
         public void onPermissionRequest(PermissionRequest request) {
+            // Kamera/mikrofon jen známým AI/auth originům a jen
+            // s uděleným systémovým oprávněním. Cizí stránka
+            // v panelu grant nedostane, ani když ho aplikace má.
+            if (!isMediaOriginAllowed(request.getOrigin())) {
+                nativeLog("media-permission-denied",
+                        id + " " + safeUrl(request.getOrigin()));
+                request.deny();
+                return;
+            }
             List<String> needed = new ArrayList<>();
             for (String resource : request.getResources()) {
                 if (resource.equals(PermissionRequest.RESOURCE_VIDEO_CAPTURE)
@@ -892,8 +1294,11 @@ public class PolyMindWebViewsPlugin extends Plugin {
                 }
             }
             if (needed.isEmpty()) {
-                request.grant(request.getResources());
+                grantAllowedMedia(request);
             } else {
+                if (pendingPermissionRequest != null) {
+                    pendingPermissionRequest.deny();
+                }
                 pendingPermissionRequest = request;
                 ActivityCompat.requestPermissions(getActivity(),
                         needed.toArray(new String[0]), PERMISSION_REQUEST);
@@ -962,21 +1367,67 @@ public class PolyMindWebViewsPlugin extends Plugin {
         instance.fileChooserCallback = null;
     }
 
+    // Udělit jen video/audio, na které aplikace po rozhodnutí
+    // uživatele skutečně má systémové oprávnění; ostatní
+    // zdroje (protected media apod.) se neudělují vůbec.
+    private void grantAllowedMedia(PermissionRequest request) {
+        List<String> granted = new ArrayList<>();
+        for (String resource : request.getResources()) {
+            if (resource.equals(PermissionRequest.RESOURCE_VIDEO_CAPTURE)
+                    && ContextCompat.checkSelfPermission(getContext(),
+                    Manifest.permission.CAMERA)
+                    == PackageManager.PERMISSION_GRANTED) {
+                granted.add(resource);
+            } else if (resource.equals(
+                    PermissionRequest.RESOURCE_AUDIO_CAPTURE)
+                    && ContextCompat.checkSelfPermission(getContext(),
+                    Manifest.permission.RECORD_AUDIO)
+                    == PackageManager.PERMISSION_GRANTED) {
+                granted.add(resource);
+            }
+        }
+        nativeLog("media-permission",
+                safeUrl(request.getOrigin()) + " granted=" + granted);
+        if (granted.isEmpty()) {
+            request.deny();
+        } else {
+            request.grant(granted.toArray(new String[0]));
+        }
+    }
+
     public static void handlePermissionResult(int requestCode) {
         if (instance == null || requestCode != PERMISSION_REQUEST) return;
         if (instance.pendingPermissionRequest == null) return;
-        // Udělit, co aplikace po rozhodnutí uživatele smí; zbytek si
-        // stránka ohlídá sama.
-        try {
-            instance.pendingPermissionRequest.grant(
-                    instance.pendingPermissionRequest.getResources());
-        } catch (Exception ignored) {
-        }
+        PermissionRequest request = instance.pendingPermissionRequest;
         instance.pendingPermissionRequest = null;
+        try {
+            if (isMediaOriginAllowed(request.getOrigin())) {
+                instance.grantAllowedMedia(request);
+            } else {
+                request.deny();
+            }
+        } catch (Exception ignored) {
+            try { request.deny(); } catch (Exception ignored2) {}
+        }
     }
 
     public static boolean handleBackPressed() {
         if (instance == null) return false;
+        // Viditelný popup aktivního panelu má přednost před JS
+        // overlayi i historií panelu: Zpět nejdřív v popupu
+        // (historie), pak popup zavře. Skrytý popup (overlay
+        // otevřený) řeší JS vrstva jako dřív.
+        Popup popup = instance.frontId == null
+                ? null : instance.topPopup(instance.frontId);
+        if (popup != null
+                && popup.container.getVisibility() == View.VISIBLE) {
+            if (popup.view.canGoBack()) {
+                popup.view.goBack();
+            } else {
+                instance.closePopup(instance.frontId, popup, "back");
+            }
+            return true;
+        }
         instance.notifyListeners("backButton", new JSObject());
         return true;
     }
@@ -996,6 +1447,20 @@ public class PolyMindWebViewsPlugin extends Plugin {
         String scheme = data.getScheme();
         if (!"http".equals(scheme) && !"https".equals(scheme)) return;
         String url = data.toString();
+        // Redelivery téhož intentu (recreate aktivity po zabití
+        // procesu) nesmí magic link doručit podruhé; token bývá
+        // jednorázový. Hash + čas přežije i v SharedPreferences.
+        String hash = Integer.toHexString(url.hashCode());
+        long now = System.currentTimeMillis();
+        if (hash.equals(lastOpenLinkHash) && now - lastOpenLinkAt < 300000) {
+            if (instance != null) {
+                instance.nativeLog("open-link-duplicate-ignored",
+                        String.valueOf(data.getHost()));
+            }
+            return;
+        }
+        lastOpenLinkHash = hash;
+        lastOpenLinkAt = now;
         if (instance != null) {
             JSObject event = new JSObject();
             event.put("url", url);
@@ -1008,6 +1473,23 @@ public class PolyMindWebViewsPlugin extends Plugin {
         }
     }
 
+    private void rejectPendingEvals(String id, String reason) {
+        java.util.List<PluginCall> toReject = new ArrayList<>();
+        synchronized (pendingEvals) {
+            java.util.Iterator<Map.Entry<String, String>> it =
+                    evalOwners.entrySet().iterator();
+            while (it.hasNext()) {
+                Map.Entry<String, String> entry = it.next();
+                if (entry.getValue().equals(id)) {
+                    PluginCall pending = pendingEvals.remove(entry.getKey());
+                    if (pending != null) toReject.add(pending);
+                    it.remove();
+                }
+            }
+        }
+        for (PluginCall pending : toReject) pending.reject(reason);
+    }
+
     @PluginMethod
     public void setBounds(PluginCall call) {
         String id = call.getString("id");
@@ -1017,9 +1499,17 @@ public class PolyMindWebViewsPlugin extends Plugin {
         double height = call.getDouble("height", 0.0);
         boolean visible = Boolean.TRUE.equals(call.getBoolean("visible", false));
         boolean front = Boolean.TRUE.equals(call.getBoolean("front", false));
+        // Pozadí pod HTML UI, dokud aktivní panel není vytvořený:
+        // nesmí zakrýt placeholder/chybovou hlášku ani brát kliky.
+        boolean behindUi = Boolean.TRUE.equals(
+                call.getBoolean("behindUi", false));
         getActivity().runOnUiThread(() -> {
             WebView view = views.get(id);
-            if (view != null) {
+            if (view == null) {
+                call.reject("panel not created: " + id);
+                return;
+            }
+            {
                 float density = getContext().getResources().getDisplayMetrics().density;
                 FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(
                         Math.round((float) width * density),
@@ -1039,18 +1529,20 @@ public class PolyMindWebViewsPlugin extends Plugin {
                 } else if (id != null && id.equals(frontId)) {
                     frontId = null;
                 }
-                view.setTranslationZ(front ? Z_FRONT : Z_BACKGROUND);
-                WebView popup = popups.get(id);
+                view.setTranslationZ(behindUi ? -1f
+                        : (front ? Z_FRONT : Z_BACKGROUND));
+                Popup popup = topPopup(id);
                 if (popup != null) {
                     FrameLayout.LayoutParams popupParams =
                             new FrameLayout.LayoutParams(params.width,
                                     params.height);
                     popupParams.leftMargin = params.leftMargin;
                     popupParams.topMargin = params.topMargin;
-                    popup.setLayoutParams(popupParams);
-                    popup.setVisibility(visible ? View.VISIBLE : View.GONE);
-                    popup.setTranslationZ(
-                            front ? Z_FRONT_POPUP : Z_BACKGROUND_POPUP);
+                    popup.container.setLayoutParams(popupParams);
+                    popup.container.setVisibility(
+                            visible ? View.VISIBLE : View.GONE);
+                    popup.container.setTranslationZ(behindUi ? -0.5f
+                            : (front ? Z_FRONT_POPUP : Z_BACKGROUND_POPUP));
                 }
                 if (visible) {
                     // WebView načtený skrytý se někdy po zobrazení
@@ -1061,7 +1553,7 @@ public class PolyMindWebViewsPlugin extends Plugin {
                     view.invalidate();
                     if (front) {
                         view.bringToFront();
-                        if (popup != null) popup.bringToFront();
+                        if (popup != null) popup.container.bringToFront();
                     }
                 }
             }
@@ -1077,13 +1569,21 @@ public class PolyMindWebViewsPlugin extends Plugin {
     public void destroy(PluginCall call) {
         String id = call.getString("id");
         getActivity().runOnUiThread(() -> {
-            WebView popup = popups.remove(id);
-            if (popup != null) {
-                ViewGroup popupParent = (ViewGroup) popup.getParent();
-                if (popupParent != null) popupParent.removeView(popup);
-                popup.stopLoading();
-                popup.destroy();
+            java.util.List<Popup> stack = popups.remove(id);
+            if (stack != null) {
+                for (Popup popup : stack) {
+                    ViewGroup popupParent =
+                            (ViewGroup) popup.container.getParent();
+                    if (popupParent != null) {
+                        popupParent.removeView(popup.container);
+                    }
+                    popup.view.stopLoading();
+                    popup.view.destroy();
+                }
             }
+            // Běžící evaly zničeného panelu odmítnout hned,
+            // ne nechat viset do 45s timeoutu.
+            rejectPendingEvals(id, "panel destroyed: " + id);
             WebView view = views.remove(id);
             if (view != null) {
                 ViewGroup parent = (ViewGroup) view.getParent();
@@ -1137,8 +1637,15 @@ public class PolyMindWebViewsPlugin extends Plugin {
         String id = call.getString("id");
         getActivity().runOnUiThread(() -> {
             WebView view = views.get(id);
-            if (view != null && view.canGoBack()) view.goBack();
-            call.resolve();
+            if (view == null) {
+                call.reject("panel not created: " + id);
+                return;
+            }
+            boolean moved = view.canGoBack();
+            if (moved) view.goBack();
+            JSObject result = new JSObject();
+            result.put("moved", moved);
+            call.resolve(result);
         });
     }
 
@@ -1147,8 +1654,15 @@ public class PolyMindWebViewsPlugin extends Plugin {
         String id = call.getString("id");
         getActivity().runOnUiThread(() -> {
             WebView view = views.get(id);
-            if (view != null && view.canGoForward()) view.goForward();
-            call.resolve();
+            if (view == null) {
+                call.reject("panel not created: " + id);
+                return;
+            }
+            boolean moved = view.canGoForward();
+            if (moved) view.goForward();
+            JSObject result = new JSObject();
+            result.put("moved", moved);
+            call.resolve(result);
         });
     }
 
@@ -1157,8 +1671,13 @@ public class PolyMindWebViewsPlugin extends Plugin {
         String id = call.getString("id");
         getActivity().runOnUiThread(() -> {
             WebView view = views.get(id);
-            if (view != null) view.requestFocus();
-            call.resolve();
+            if (view == null) {
+                call.reject("panel not created: " + id);
+                return;
+            }
+            JSObject result = new JSObject();
+            result.put("focused", view.requestFocus());
+            call.resolve(result);
         });
     }
 
@@ -1173,11 +1692,13 @@ public class PolyMindWebViewsPlugin extends Plugin {
         String callId = UUID.randomUUID().toString();
         synchronized (pendingEvals) {
             pendingEvals.put(callId, call);
+            evalOwners.put(callId, id);
         }
         mainHandler.postDelayed(() -> {
             PluginCall pending;
             synchronized (pendingEvals) {
                 pending = pendingEvals.remove(callId);
+                evalOwners.remove(callId);
             }
             if (pending != null) pending.reject("eval timeout");
         }, EVAL_TIMEOUT_MS);
@@ -1193,6 +1714,7 @@ public class PolyMindWebViewsPlugin extends Plugin {
             if (view == null) {
                 synchronized (pendingEvals) {
                     pendingEvals.remove(callId);
+                    evalOwners.remove(callId);
                 }
                 call.reject("panel not created: " + id);
                 return;
@@ -1205,19 +1727,46 @@ public class PolyMindWebViewsPlugin extends Plugin {
     public void setUserAgent(PluginCall call) {
         String userAgent = call.getString("userAgent");
         String desktopUserAgent = call.getString("desktopUserAgent");
+        int touchPoints = call.getInt("touchPoints", 5);
+        // ids = jen panely, které JS vyhodnotila jako klidné
+        // (negenerují, nemají rozepsaný text). Bez ids všechny
+        // (zpětná kompatibilita), forceDesktop vždy desktop UA.
+        java.util.Set<String> onlyIds = null;
+        try {
+            org.json.JSONArray ids = call.getArray("ids");
+            if (ids != null) {
+                onlyIds = new HashSet<>();
+                for (int i = 0; i < ids.length(); i++) {
+                    onlyIds.add(ids.getString(i));
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        final java.util.Set<String> idsFilter = onlyIds;
         getActivity().runOnUiThread(() -> {
             for (Map.Entry<String, WebView> entry : views.entrySet()) {
+                if (idsFilter != null && !idsFilter.contains(entry.getKey())) {
+                    continue;
+                }
                 String ua = forceDesktopIds.contains(entry.getKey())
                         && desktopUserAgent != null
                         ? desktopUserAgent : userAgent;
-                applyBrowserIdentity(entry.getValue(), ua);
+                applyBrowserIdentity(entry.getValue(), ua, touchPoints);
                 entry.getValue().reload();
             }
-            for (Map.Entry<String, WebView> entry : popups.entrySet()) {
+            for (Map.Entry<String, java.util.List<Popup>> entry
+                    : popups.entrySet()) {
+                if (idsFilter != null && !idsFilter.contains(entry.getKey())) {
+                    continue;
+                }
                 String ua = forceDesktopIds.contains(entry.getKey())
                         && desktopUserAgent != null
                         ? desktopUserAgent : userAgent;
-                applyBrowserIdentity(entry.getValue(), ua);
+                for (Popup popup : entry.getValue()) {
+                    // Popup UA se srovná bez reloadu (OAuth flow
+                    // uprostřed přihlášení se nesmí přerušit).
+                    applyBrowserIdentity(popup.view, ua, touchPoints);
+                }
             }
             call.resolve();
         });
@@ -1267,24 +1816,9 @@ public class PolyMindWebViewsPlugin extends Plugin {
 
     @PluginMethod
     public void log(PluginCall call) {
-        String event = call.getString("event", "");
-        String data = call.getString("data", "{}");
-        String level = call.getString("level", "info");
-        new Thread(() -> {
-            try {
-                File file = logFile();
-                if (file.exists() && file.length() > 1024 * 1024) {
-                    // Rotace: zahodit starou polovinu.
-                    java.nio.file.Files.write(file.toPath(), new byte[0]);
-                }
-                String time = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss",
-                        Locale.US).format(new Date());
-                try (FileWriter writer = new FileWriter(file, true)) {
-                    writer.write(time + " [" + level + "] " + event + " " + data + "\n");
-                }
-            } catch (Exception ignored) {
-            }
-        }).start();
+        writeLogLine(call.getString("level", "info"),
+                call.getString("event", ""),
+                call.getString("data", "{}"));
         call.resolve();
     }
 
@@ -1313,7 +1847,10 @@ public class PolyMindWebViewsPlugin extends Plugin {
         new Thread(() -> {
             try {
                 File file = ensureLogFile();
-                byte[] bytes = java.nio.file.Files.readAllBytes(file.toPath());
+                byte[] bytes;
+                synchronized (logLock) {
+                    bytes = java.nio.file.Files.readAllBytes(file.toPath());
+                }
                 int limit = 512 * 1024;
                 boolean truncated = bytes.length > limit;
                 int from = truncated ? bytes.length - limit : 0;
@@ -1349,8 +1886,11 @@ public class PolyMindWebViewsPlugin extends Plugin {
                 File source = ensureLogFile();
                 File shared = new File(getContext().getCacheDir(),
                         "polymind.log");
-                java.nio.file.Files.copy(source.toPath(), shared.toPath(),
-                        java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                synchronized (logLock) {
+                    java.nio.file.Files.copy(source.toPath(),
+                            shared.toPath(),
+                            java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                }
                 Uri uri = FileProvider.getUriForFile(getContext(),
                         getContext().getPackageName() + ".fileprovider", shared);
                 Intent intent = new Intent(Intent.ACTION_SEND);
@@ -1376,8 +1916,11 @@ public class PolyMindWebViewsPlugin extends Plugin {
         new Thread(() -> {
             try {
                 File source = ensureLogFile();
-                byte[] bytes = java.nio.file.Files.readAllBytes(
-                        source.toPath());
+                byte[] bytes;
+                synchronized (logLock) {
+                    bytes = java.nio.file.Files.readAllBytes(
+                            source.toPath());
+                }
                 String location;
                 if (Build.VERSION.SDK_INT >= 29) {
                     ContentValues values = new ContentValues();
@@ -1426,8 +1969,15 @@ public class PolyMindWebViewsPlugin extends Plugin {
     @PluginMethod
     public void openExternal(PluginCall call) {
         String url = call.getString("url");
+        Uri uri = Uri.parse(url == null ? "" : url);
+        String scheme = uri.getScheme();
+        if (!"https".equals(scheme) && !"http".equals(scheme)
+                && !"mailto".equals(scheme) && !"tel".equals(scheme)) {
+            call.reject("blocked external scheme: " + scheme);
+            return;
+        }
         try {
-            Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+            Intent intent = new Intent(Intent.ACTION_VIEW, uri);
             getActivity().startActivity(intent);
             call.resolve();
         } catch (Exception e) {
@@ -1515,6 +2065,24 @@ public class PolyMindWebViewsPlugin extends Plugin {
                             && location != null) {
                         downloadUrl = new URL(new URL(downloadUrl),
                                 location).toString();
+                        // Každý redirect hop musí zůstat na
+                        // GitHub hostech, jinak by kompromitovaný/
+                        // podvržený redirect podstrčil cizí APK
+                        // (validateApk by ho sice chytil na balíčku,
+                        // ale stahovat se vůbec nemá).
+                        Uri hop = Uri.parse(downloadUrl);
+                        String hopHost = hop.getHost() == null ? ""
+                                : hop.getHost().toLowerCase(Locale.US);
+                        if (!"https".equals(hop.getScheme())
+                                || !(hopHost.equals("github.com")
+                                    || hopHost.equals("api.github.com")
+                                    || hopHost.endsWith(
+                                        ".githubusercontent.com"))) {
+                            conn.disconnect();
+                            throw new Exception(
+                                    "update redirect to untrusted host: "
+                                            + hopHost);
+                        }
                         conn.disconnect();
                         continue;
                     }
@@ -1578,6 +2146,15 @@ public class PolyMindWebViewsPlugin extends Plugin {
             call.reject("downloaded update not found");
             return;
         }
+        long at = updatePrefs().getLong("at", 0);
+        if (at > 0 && System.currentTimeMillis() - at
+                > PENDING_INSTALL_TTL_MS) {
+            clearPendingInstallPrefs();
+            pendingInstallApk = null;
+            pendingInstallVersion = null;
+            call.reject("downloaded update expired, download it again");
+            return;
+        }
         call.resolve();
         getActivity().runOnUiThread(() -> launchInstaller(apk, version));
     }
@@ -1613,9 +2190,14 @@ public class PolyMindWebViewsPlugin extends Plugin {
 
     private void launchInstaller(File apk, String version) {
         try {
+            // Ověřit před každým spuštěním instalátoru, ne jen
+            // po stažení: soubor v cache mohl mezitím poškodit
+            // jiný proces / částečný zápis.
+            validateApk(apk);
             if (!canInstallPackages()) {
                 pendingInstallApk = apk;
                 pendingInstallVersion = version;
+                persistPendingInstall(apk, version);
                 nativeLog("update-install",
                         "needs unknown-apps permission " + version);
                 emitUpdateStatus("needs-permission", version, 100, null);
@@ -1635,6 +2217,9 @@ public class PolyMindWebViewsPlugin extends Plugin {
             intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
                     | Intent.FLAG_ACTIVITY_NEW_TASK);
             getActivity().startActivity(intent);
+            // Kdyby proces během instalace zemřel, nabídka
+            // „nainstalovat staženou verzi“ přežije (s TTL).
+            persistPendingInstall(apk, version);
             nativeLog("update-install", "installer launched " + version);
             emitUpdateStatus("installer-opened", version, 100, null);
         } catch (Exception e) {

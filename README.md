@@ -10,7 +10,7 @@ Azure DevOps panels when you need them.
 
 [![Latest release](https://img.shields.io/github/v/release/hrubymar/PolyMind?style=for-the-badge&color=7c3aed)](https://github.com/hrubymar/PolyMind/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/hrubymar/PolyMind/total?style=for-the-badge&color=2563eb)](https://github.com/hrubymar/PolyMind/releases)
-[![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20Android%20%7C%20iOS-0ea5e9?style=for-the-badge)](#-download)
+[![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20Android-0ea5e9?style=for-the-badge)](#-download)
 [![Website](https://img.shields.io/badge/website-hrubymar.github.io%2FPolyMind-111827?style=for-the-badge)](https://hrubymar.github.io/PolyMind/)
 
 [**🌐 Website**](https://hrubymar.github.io/PolyMind/) ·
@@ -22,8 +22,11 @@ Azure DevOps panels when you need them.
 
 ---
 
-PolyMind is an Electron app for Windows and Linux, with Android and iOS
-apps built from the same code (Capacitor). Every service runs in its own
+PolyMind is an Electron app for Windows and Linux, with an Android
+app built from the same code (Capacitor). An iOS app exists in the
+same codebase, but its CI build currently fails, so **no iOS IPA is
+attached to any release yet** — iOS is not installable for now (see
+[Android and iOS](#-android-and-ios)). Every service runs in its own
 panel with a persistent session, so you sign in once — just like in a
 browser — and stay signed in across restarts. No API keys, no extra
 subscriptions: it wraps the official websites you already use.
@@ -35,16 +38,22 @@ Grab the latest installer from
 
 | Platform | Package |
 | --- | --- |
-| 🪟 Windows | `PolyMind-Setup-<version>.exe` (NSIS installer) |
+| 🪟 Windows | `PolyMind.Setup.<version>.exe` (NSIS installer) |
 | 🐧 Linux | `PolyMind-<version>.AppImage` or `polymind_<version>_amd64.deb` |
 | 🤖 Android | `PolyMind-<version>-android.apk` (sideload) |
-| 🍎 iOS | `PolyMind-<version>-ios-unsigned.ipa` (AltStore/SideStore) |
+| 🍎 iOS | not available yet — no IPA in releases (the iOS build currently fails) |
 
 Older versions live on the
 [releases page](https://github.com/hrubymar/PolyMind/releases).
 Once installed, PolyMind checks GitHub Releases on startup and every
-4 hours and offers updates in a banner at the top — one click downloads
-and installs the new version for your platform.
+4 hours and offers updates in a banner at the top. On Windows and
+Linux one click downloads and installs the new version (the Linux
+.deb asks for your administrator password; the AppImage replaces
+itself). On Android one click downloads the APK and hands it to the
+system installer, where you confirm the installation — the first
+time you also have to allow PolyMind to install unknown apps in the
+system settings. There is no iOS update path yet, because there is
+no IPA to install.
 
 ## ✨ Highlights
 
@@ -121,7 +130,7 @@ PolyMind writes a diagnostic log (`polymind.log` in the app data folder;
 path and open/reveal buttons are in Settings → General → Diagnostics).
 On mobile the same section opens the log in an in-app viewer with
 search, copy and share, and exports it to Downloads (Android) or
-Files (iOS). The **Diagnostic summary** button there builds a compact,
+Files (iOS, once the iOS build works). The **Diagnostic summary** button there builds a compact,
 copyable timeline from the log — sends and captured answers per AI,
 the turn where a relay got stuck, and answers captured as heading
 only — with no prompt or answer texts, so you can send that instead
@@ -141,6 +150,7 @@ You need Node.js 26+ (also pinned in `.nvmrc`).
 ```bash
 npm install
 npm start
+npm test   # i18n parity, diagnostic summary, send queue, mobile adapter
 ```
 
 Sign in to each panel on first launch, exactly as in a browser.
@@ -155,8 +165,9 @@ npm run dist:linux   # Linux: AppImage + .deb
 ```
 
 The icon (a gradient brain inside three orbit rings) is generated before
-the build by `scripts/generate-icon.js`, so no binary assets live in the
-repo. Output lands in `dist/`. Build Windows installers on Windows and
+the build by `scripts/generate-icon.js`, so the app icon is not
+committed as a binary (the website in `docs/` keeps its own copy,
+`docs/icon.png`). Output lands in `dist/`. Build Windows installers on Windows and
 Linux packages on Linux — or just use the GitHub Actions workflow
 (`.github/workflows/build.yml`): every push to `main` builds both,
 uploads them as run artifacts and publishes a GitHub Release
@@ -179,26 +190,32 @@ computer); Settings → General can switch to the mobile sites.
 
 Mobile builds run in GitHub Actions (`mobile/ci/android.yml` and
 `mobile/ci/ios.yml`, copied to `.github/workflows/`): every push to
-`main` produces an Android APK and an unsigned iOS IPA, attached to
-the same GitHub Release as the desktop installers (and kept as run
-artifacts too). The native projects are generated at build time by
-`mobile/scripts/prepare-native.mjs` (Capacitor + the
-`PolyMindWebViews` plugin in `mobile/native/`), so no binary assets
-live in the repo. To build locally:
+`main` produces a signed Android **release** APK (not a debug build),
+attached to the same GitHub Release as the desktop installers (and
+kept as a run artifact too). The iOS workflow exists, but the iOS
+build currently fails in CI, so it produces no IPA and nothing iOS
+is attached to releases — do not expect an IPA in a release until
+that build is fixed. The native projects are generated at build time
+by `mobile/scripts/prepare-native.mjs` (Capacitor + the
+`PolyMindWebViews` plugin in `mobile/native/`), so the generated
+Android/iOS projects are not committed. To build locally:
 
 ```bash
 cd mobile
 npm install
-npm run prepare:android   # then: cd android && ./gradlew assembleDebug
-npm run prepare:ios       # then open ios/App/App.xcodeproj in Xcode
+npm run prepare:android   # then: cd android && ./gradlew assembleDebug (local test build)
+npm run prepare:ios       # then open ios/App/App.xcodeproj in Xcode (currently failing)
 ```
 
 Android updates install over the previous version only when signed
-with the same key — set the `POLYMIND_ANDROID_KEYSTORE_BASE64`,
-`_PASSWORD`, `_KEY_ALIAS` and `_KEY_PASSWORD` secrets for a stable
-signature. The iOS IPA is unsigned: install it with AltStore/SideStore
-(re-signs with your Apple ID for 7 days) or add an Apple Developer
-certificate to sign it properly.
+with the same key. The CI release build therefore requires all four
+`POLYMIND_ANDROID_KEYSTORE_BASE64`, `_PASSWORD`, `_KEY_ALIAS` and
+`_KEY_PASSWORD` secrets and fails loudly if any of them is missing,
+instead of silently publishing a debug-signed APK whose signature
+changes every run. Once the iOS build is fixed, the plan is an
+unsigned IPA: install it with AltStore/SideStore (re-signs with your
+Apple ID for 7 days) or add an Apple Developer certificate to sign
+it properly. Until then there is no IPA to install.
 
 ## 📝 Notes
 

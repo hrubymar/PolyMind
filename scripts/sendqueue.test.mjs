@@ -116,4 +116,92 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   assert.equal(frontCalls, 0, 'desktop panely nepřepíná');
 }
 
+// --- Výjimka v bringToFront/settle nesmí nechat popředí viset ---
+{
+  let clears = 0;
+  const sent = [];
+  const enqueue = createSendQueue({
+    needsFront: () => true,
+    bringToFront: (svc) => {
+      if (svc.id === 'bad-front') throw new Error('front failed');
+    },
+    clearFront: () => { clears++; },
+    settle: async (svc) => {
+      if (svc.id === 'bad-settle') throw new Error('settle failed');
+    },
+  });
+  const results = await Promise.allSettled(
+    ['bad-front', 'bad-settle', 'ok'].map((id) =>
+      enqueue({ id }, async () => { sent.push(id); return id; })));
+  assert.deepEqual(sent, ['ok'],
+    'fronta pokračuje i po výjimce v bringToFront/settle');
+  assert.equal(results[0].status, 'rejected');
+  assert.equal(results[1].status, 'rejected');
+  assert.equal(results[2].status, 'fulfilled');
+  assert.equal(clears, 1, 'popředí se uvolní i po výjimkách');
+}
+
+// --- Přepnutí tabs -> toggle během čekání frontu nepřeskočí ---
+{
+  let needsFront = true;
+  const order = [];
+  const fronts = [];
+  let releaseFirst;
+  const enqueue = createSendQueue({
+    needsFront: () => needsFront,
+    bringToFront: (svc) => fronts.push(svc.id),
+    clearFront: () => {},
+  });
+  const first = enqueue({ id: 'a' }, async () => {
+    order.push('a-start');
+    await new Promise((resolve) => { releaseFirst = resolve; });
+    order.push('a-end');
+  });
+  const second = enqueue({ id: 'b' }, async () => { order.push('b'); });
+  await sleep(5);
+  // Uživatel přepne na toggle a pošle další prompt: nesmí
+  // přeskočit už zařazené b, ale b/c už se nepřivádějí dopředu.
+  needsFront = false;
+  const third = enqueue({ id: 'c' }, async () => { order.push('c'); });
+  await sleep(5);
+  assert.deepEqual(order, ['a-start'],
+    'nové odeslání po přepnutí nepřeskočí frontu');
+  releaseFirst();
+  await Promise.all([first, second, third]);
+  assert.deepEqual(order, ['a-start', 'a-end', 'b', 'c']);
+  assert.deepEqual(fronts, ['a'],
+    'po přepnutí na toggle se panely násilně nepřivádějí dopředu');
+}
+
+// --- Vnořené enqueue nesmí deadlocknout ---
+{
+  const events = [];
+  const enqueue = createSendQueue({
+    needsFront: () => true,
+    bringToFront: (svc) => events.push(`front:${svc.id}`),
+    clearFront: () => events.push('clear'),
+  });
+  // Synchronní vnoření přímo z úlohy.
+  const syncNested = await Promise.race([
+    enqueue({ id: 'outer' }, () =>
+      enqueue({ id: 'inner' }, async () => 'inner-done')),
+    sleep(1000).then(() => 'deadlock'),
+  ]);
+  assert.equal(syncNested, 'inner-done');
+  // Vnoření po await přes helper předaný úloze.
+  const asyncNested = await Promise.race([
+    enqueue({ id: 'outer2' }, async (enqueueInner) => {
+      await sleep(5);
+      const inner = await enqueueInner({ id: 'inner2' },
+        async () => 'inner2-done');
+      return inner;
+    }),
+    sleep(1000).then(() => 'deadlock'),
+  ]);
+  assert.equal(asyncNested, 'inner2-done');
+  assert.ok(events.includes('front:inner'));
+  assert.ok(events.includes('front:inner2'));
+  assert.equal(events.filter((e) => e === 'clear').length, 2);
+}
+
 console.log('sendqueue.test.mjs: OK');

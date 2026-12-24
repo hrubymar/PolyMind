@@ -25,7 +25,7 @@ const SERVICES = [
     home: 'https://copilot.com/chats',
     newChat: 'https://copilot.com/chats',
     signInUrl: 'https://copilot.com/login?ru=%2Fchats',
-    signInRedirectHosts: ['copilot.microsoft.com',
+    signInRedirectHosts: ['copilot.microsoft.com', 'www.copilot.com',
       'www.microsoft.com', 'microsoft.com', 'go.microsoft.com'],
     // Microsoft po OAuth mobilní zařízení posílá do appstore
     // (office-appstore-direct, log 2026-12-22 22:20) místo chatu:
@@ -43,6 +43,195 @@ const SERVICES = [
 
 const DEFAULT_VISIBLE = { grok: true, muse: true, cursor: true, github: false, azure: false }; // nové AI se zapnou zaškrtávátkem nahoře
 const DEFAULT_SEND = { grok: true, muse: true, cursor: true }; // ostatní AI si uživatel zaškrtne v composeru
+
+// --- Čisté helpery (testuje scripts/renderer.test.mjs) -------------------
+// Bez DOM a bez globálního stavu aplikace, ať jdou ověřit v Node.
+
+// Prompt v URL (?q= Grok/Claude) jen do téhle délky: delší zadání
+// v adrese končí v historii prohlížeče panelu, logách serveru a
+// zapamatované URL; dlouhé prompty jdou navigací + injekcí.
+const QUERY_PROMPT_MAX_LENGTH = 1500;
+function queryPromptUrl(svc, text) {
+  if (!svc || typeof text !== 'string' ||
+      text.length > QUERY_PROMPT_MAX_LENGTH) return null;
+  if (svc.id === 'grok') {
+    return `https://grok.com/?q=${encodeURIComponent(text)}`;
+  }
+  if (svc.id === 'claude') {
+    return `https://claude.ai/new?q=${encodeURIComponent(text)}`;
+  }
+  return null;
+}
+// Zapamatovaná / historická URL nesmí nést prompt v ?q=.
+function stripPromptQuery(url) {
+  try {
+    const parsed = new URL(url);
+    if (!parsed.searchParams.has('q')) return url;
+    parsed.searchParams.delete('q');
+    return parsed.href;
+  } catch { return url; }
+}
+// executeJavaScript bez časového limitu umí viset navždy (stránka
+// na pozadí, zaseknutý panel) a s ním fronta odesílání i capture.
+function withExecTimeout(promise, timeoutMs, label) {
+  let timer = null;
+  const timeout = new Promise((resolve, reject) => {
+    timer = setTimeout(() => {
+      const err = new Error(`${label || 'executeJavaScript'} timeout`);
+      err.code = 'exec-timeout';
+      reject(err);
+    }, timeoutMs);
+  });
+  return Promise.race([Promise.resolve(promise), timeout])
+    .finally(() => clearTimeout(timer));
+}
+function execInView(view, script, timeoutMs = 15000, label) {
+  if (!view || typeof view.executeJavaScript !== 'function') {
+    return Promise.reject(new Error('panel není připravený'));
+  }
+  let result;
+  try {
+    result = view.executeJavaScript(script);
+  } catch (err) {
+    return Promise.reject(err);
+  }
+  return withExecTimeout(result, timeoutMs, label);
+}
+// Stavový text stránky během generování není odpověď. Široký
+// filtr vč. lokalizací; vyžaduje stavový tvar (…/for/doba/konec),
+// aby skutečná odpověď začínající třeba „Working capital…“
+// nezmizela.
+function isStatusBlock(block) {
+  const text = String(block || '').trim();
+  if (!text || text.length >= 200) return false;
+  // „Thought for 12s“ ano, „Thought for the day: …“ ne: minulý
+  // čas jen s dobou, průběhový tvar jen s výpustkou/koncem.
+  if (/^(thought|worked|přemýšlel\w*)\s+(for\s+|po dobu\s+)?\d/i
+      .test(text)) return true;
+  if (/^(searched the web|searching the web|hledám na webu|prohledáno na webu|požadavek byl přerušen|request interrupted)\b/i
+      .test(text)) return true;
+  if (/^(searching|working|hledám|pracuji)\s+(for|on|na)\b.*(…|\.\.\.)\s*$/i
+      .test(text)) return true;
+  return new RegExp(
+    '^(thinking|working|searching|browsing|reading|analy[sz]ing|' +
+    'generating|reasoning|processing|loading|přemýšlím|přemýšlí|' +
+    'pracuji|pracuje|hledám|hledá|prohledávám|generuji|generuje|' +
+    'čekám|načítám|nachgedacht|denke nach|arbeitet|suche|gesucht|' +
+    'réflexion|je réfléchis|recherche|buscando|pensando|trabajando)' +
+    '(\\s*[.…:]|\\s*$)',
+    'i').test(text);
+}
+// Rozhodnutí capture: odpověď je hotová, až text chvíli stojí,
+// negeneruje se a není to jen nadpis (1 blok ≤160 znaků – Kimi
+// debata 2026-12-20). Krátká skutečná odpověď se přijme po
+// delším klidu, ne nikdy.
+function captureReady({ blocks, text, generating, stablePolls,
+                        sawGenerating }) {
+  if (generating || !text || text.length < 20) return false;
+  const headingOnly = blocks === 1 && text.length <= 160;
+  if (!headingOnly) return stablePolls >= 4;
+  // Nadpis během pauzy v generování vs. krátká finální odpověď:
+  // po pozorovaném generování stačí 12 s klidu, jinak 30 s.
+  return stablePolls >= (sawGenerating ? 8 : 20);
+}
+function formatMs(ms) {
+  if (!ms && ms !== 0) return '';
+  if (ms < 60000) return `${Math.round(ms / 1000)} s`;
+  // Zaokrouhlit celkové sekundy dřív, než se dělí na minuty:
+  // 3 599 500 ms nesmí dát „59:60“.
+  const totalSeconds = Math.round(ms / 1000);
+  return `${Math.floor(totalSeconds / 60)}:` +
+    String(totalSeconds % 60).padStart(2, '0');
+}
+// Validace záznamu historie z localStorage: typy se nevěří
+// (poškozené / ručně upravené úložiště nesmí shodit render).
+function sanitizeHistoryEntry(entry) {
+  if (!entry || typeof entry !== 'object') return null;
+  if (typeof entry.prompt !== 'string' || !entry.prompt) return null;
+  if (!Array.isArray(entry.targets)) return null;
+  const targets = entry.targets
+    .filter((target) => target && typeof target === 'object' &&
+      typeof target.id === 'string' && target.id)
+    .map((target) => ({
+      id: target.id,
+      ok: !!target.ok,
+      url: typeof target.url === 'string'
+        ? stripPromptQuery(target.url) : '',
+    }));
+  if (!targets.length) return null;
+  const followUps = (Array.isArray(entry.followUps)
+    ? entry.followUps : [])
+    .filter((followUp) => followUp &&
+      typeof followUp === 'object' &&
+      typeof followUp.prompt === 'string')
+    .slice(-200)
+    .map((followUp) => ({
+      at: typeof followUp.at === 'string' ? followUp.at : '',
+      mode: typeof followUp.mode === 'string' ? followUp.mode : '',
+      prompt: followUp.prompt,
+    }));
+  const clean = {
+    id: typeof entry.id === 'string' && entry.id
+      ? entry.id : `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+    at: typeof entry.at === 'string' ? entry.at : '',
+    mode: ['new', 'continue', 'relay', 'arbiter'].includes(entry.mode)
+      ? entry.mode : 'new',
+    prompt: entry.prompt,
+    targets,
+    followUps,
+  };
+  if (typeof entry.updatedAt === 'string') {
+    clean.updatedAt = entry.updatedAt;
+  }
+  if (entry.relay && typeof entry.relay === 'object') {
+    clean.relay = {
+      style: entry.relay.style === 'debate' ? 'debate' : 'chain',
+      rounds: Math.min(10, Math.max(1,
+        parseInt(entry.relay.rounds, 10) || 2)),
+    };
+  }
+  if (entry.arbiter && typeof entry.arbiter === 'object' &&
+      typeof entry.arbiter.id === 'string') {
+    clean.arbiter = { id: entry.arbiter.id };
+  }
+  // Celý výsledek (odpovědi) jen když má očekávaný tvar; jinak
+  // položka zůstává bez výsledku místo pádu stránky výsledků.
+  if (entry.result && typeof entry.result === 'object' &&
+      (Array.isArray(entry.result.turns) ||
+       Array.isArray(entry.result.answers))) {
+    clean.result = entry.result;
+  }
+  return clean;
+}
+// Strop velikosti historie: nejstarší záznamy se oříznou, dokud
+// serializovaná historie nepřekročí rozpočet (localStorage kvóta
+// je ~5 MB a sdílí ji zbytek aplikace).
+const HISTORY_MAX_BYTES = 1500000;
+function pruneHistory(entries, maxBytes = HISTORY_MAX_BYTES) {
+  const kept = entries.slice(0, 100);
+  let trimmed = kept.length < entries.length;
+  const size = () => JSON.stringify(kept).length;
+  while (kept.length > 1 && size() > maxBytes) {
+    kept.pop();
+    trimmed = true;
+  }
+  return { entries: kept, trimmed };
+}
+// Pokračování se připojí jen k čerstvému záznamu stejného druhu
+// (nová konverzace / pokračování, ne štafeta/arbitr) se stejnou
+// sadou AI; starý záznam se stejnou sadou není táž konverzace.
+function findContinueEntry(history, ids, now = Date.now()) {
+  const entry = history[0];
+  if (!entry || !['new', 'continue'].includes(entry.mode)) return null;
+  const at = Date.parse(entry.updatedAt || entry.at || '');
+  if (!Number.isFinite(at) || now - at > 24 * 60 * 60 * 1000) {
+    return null;
+  }
+  const entryIds = (entry.targets || []).map((target) => target.id);
+  if (entryIds.length !== ids.length ||
+      !ids.every((id) => entryIds.includes(id))) return null;
+  return entry;
+}
 
 function loadState(key, defaults) {
   try {
@@ -67,6 +256,7 @@ function isRememberedUrl(svc, url) {
   try {
     const parsed = new URL(url);
     if (parsed.protocol !== 'https:') return false;
+    if (parsed.username || parsed.password) return false;
     return (SERVICE_HOSTS[svc.id] || []).some(
       (host) => parsed.hostname === host || parsed.hostname.endsWith(`.${host}`));
   } catch { return false; }
@@ -104,15 +294,43 @@ function saveExpandedHistory() {
 try {
   const parsed = JSON.parse(localStorage.getItem('sendHistory') || '[]');
   if (Array.isArray(parsed)) {
-    sendHistory = parsed.filter((e) => e && e.prompt && Array.isArray(e.targets));
-    for (const entry of sendHistory) {
-      if (!Array.isArray(entry.followUps)) entry.followUps = [];
-    }
+    sendHistory = parsed.map(sanitizeHistoryEntry).filter(Boolean);
   }
 } catch { sendHistory = []; }
 function saveHistory() {
-  sendHistory = sendHistory.slice(0, 100);
-  try { localStorage.setItem('sendHistory', JSON.stringify(sendHistory)); } catch { /* plné úložiště historii jen neuloží */ }
+  const pruned = pruneHistory(sendHistory);
+  sendHistory = pruned.entries;
+  let trimmed = pruned.trimmed;
+  // Chyba kvóty: oříznout nejstarší a zkusit znovu, ne historii
+  // tiše neuložit. Uživatel oříznutí uvidí v poznámce historie.
+  for (;;) {
+    try {
+      localStorage.setItem('sendHistory', JSON.stringify(sendHistory));
+      break;
+    } catch {
+      if (sendHistory.length <= 1) {
+        // Ani jeden záznam se nevejde: zahodit jeho uložený
+        // výsledek (odpovědi), prompt a cíle zůstanou.
+        const only = sendHistory[0];
+        if (only && only.result) {
+          delete only.result;
+          trimmed = true;
+          continue;
+        }
+        break;
+      }
+      sendHistory = sendHistory.slice(0, -1);
+      trimmed = true;
+    }
+  }
+  if (trimmed) {
+    diag('history-trimmed', { kept: sendHistory.length }, 'warn');
+    const note = document.getElementById('history-note');
+    if (note) {
+      note.textContent = t('historyTrimmed');
+      note.hidden = false;
+    }
+  }
 }
 
 const AI_IDS = SERVICES.filter((s) => s.ai).map((s) => s.id);
@@ -129,7 +347,8 @@ const settings = loadState('settings', {
 });
 // Migrace pořadí: uložené pořadí zachovat, nové AI přidat na konec.
 const savedOrder = Array.isArray(settings.order)
-  ? settings.order.filter((id) => ALL_IDS.includes(id)) : [];
+  ? [...new Set(settings.order.filter((id) => ALL_IDS.includes(id)))]
+  : [];
 settings.order = [...savedOrder, ...ALL_IDS.filter((id) => !savedOrder.includes(id))];
 // AI a Dev se nikdy nemíchají: AI vždy před Dev, relativní pořadí zůstává.
 settings.order = [
@@ -186,7 +405,16 @@ const sendBoxes = {};
 // magic link už pak není potřeba; při 'out' i 'unknown'
 // zůstává vidět.
 const authState = {}; // id -> { state, reason }
+const panelState = {}; // id -> { state, generatingSince, lastMs }
+// Generace panelu: reset/vypnutí ji zvýší a běžící send/capture/
+// poll na starém view podle ní pozná, že má skončit, místo aby
+// psal do zničeného panelu nebo přepisoval stav nového.
+const paneGeneration = {}; // id -> číslo
+// Panel právě přivedený dopředu frontou odesílání (tabs invariant
+// ho během odesílání nesmí přebít jiným panelem).
+let sendFrontId = null;
 const statusPollTimers = {};
+const statusPollScheduledForce = {}; // id -> force pro debounce pollu
 const signInRedirectAt = {}; // id -> čas posledního přesměrování na login
 const signInRedirectHistory = {}; // id -> časy přesměrování (ochrana smyčky)
 const signInDecisionLog = {}; // id -> poslední zalogované rozhodnutí
@@ -254,7 +482,8 @@ function createPane(svc) {
   const remembered = isRememberedUrl(svc, lastUrls[svc.id]) &&
     !window.PolyMindAuth.isMarketingUrl(svc, lastUrls[svc.id]) &&
     !window.PolyMindLink.isAppStoreUrl(lastUrls[svc.id]);
-  const initialUrl = remembered ? lastUrls[svc.id] : homeUrl(svc);
+  const initialUrl = remembered
+    ? stripPromptQuery(lastUrls[svc.id]) : homeUrl(svc);
   if (!remembered && lastUrls[svc.id] &&
       window.PolyMindAuth.isMarketingUrl(svc, lastUrls[svc.id])) {
     diag('signin-redirect', { service: svc.id,
@@ -312,7 +541,8 @@ function createPane(svc) {
     if (event.url && isRememberedUrl(svc, event.url) &&
         !window.PolyMindAuth.isMarketingUrl(svc, event.url) &&
         !window.PolyMindLink.isAppStoreUrl(event.url)) {
-      lastUrls[svc.id] = event.url;
+      // Prompt z ?q= se do zapamatované URL nikdy neukládá.
+      lastUrls[svc.id] = stripPromptQuery(event.url);
       localStorage.setItem('lastUrls', JSON.stringify(lastUrls));
     }
   };
@@ -402,6 +632,28 @@ function removePane(svc) {
   delete panes[svc.id];
   delete views[svc.id];
 }
+// Vyčistit runtime stav panelu (reset / vypnutí): přihlášení,
+// usage i stavová tečka starého view nesmí přežít do nového.
+function clearPanelRuntimeState(svc) {
+  paneGeneration[svc.id] = (paneGeneration[svc.id] || 0) + 1;
+  delete authState[svc.id];
+  delete usageState[svc.id];
+  delete panelState[svc.id];
+  delete usageLastRefresh[svc.id];
+  delete signInRedirectAt[svc.id];
+  delete signInRedirectHistory[svc.id];
+  delete signInDecisionLog[svc.id];
+  clearTimeout(statusPollTimers[svc.id]);
+  const pill = showToggles.querySelector(`.toggle[data-svc="${svc.id}"]`);
+  const dot = pill?.querySelector('.status-dot');
+  if (dot) {
+    dot.dataset.state = 'idle';
+    dot.title = t('statusIdle');
+  }
+  const time = pill?.querySelector('.resp-time');
+  if (time) time.textContent = '';
+  if (tooltipServiceId === svc.id) hideUsageTooltip();
+}
 // Reset zaseknutého panelu (Martin 2026-12-24: černý ChatGPT,
 // šipky ani domů nereagují): nativní WebView/webview se zničí
 // a vytvoří znovu od domovské stránky. Přihlášení zůstává
@@ -412,6 +664,10 @@ async function resetPane(svc) {
   diag('panel-reset', { service: svc.id });
   delete lastUrls[svc.id];
   localStorage.setItem('lastUrls', JSON.stringify(lastUrls));
+  // Běžící send/capture na starém view se zastaví přes generaci
+  // (sendToServiceNow/waitForAnswer ji kontrolují po každém
+  // await) a fronta se uvolní timeoutem executeJavaScript.
+  clearPanelRuntimeState(svc);
   const view = views[svc.id];
   if (IS_MOBILE && view && typeof view.resetPanel === 'function') {
     try {
@@ -420,11 +676,15 @@ async function resetPane(svc) {
       diag('panel-reset-failed',
         { service: svc.id, error: String(err?.message || err) });
     }
+    applyVisible();
     scheduleStatusPoll(svc, true);
     return;
   }
   removePane(svc);
   createPane(svc);
+  // Nový pane musí dostat pořadí/mřížku/skrytí podle aktuálního
+  // rozložení, ne výchozí pozici na konci DOM.
+  applyVisible();
 }
 // Při startu jen zobrazené a povolené panely.
 for (const svc of SERVICES) {
@@ -539,6 +799,22 @@ function showOnMobile(svc) {
 function applyVisible() {
   // Pořadí: AI podle nastavení, GitHub a Azure DevOps za nimi.
   const orderOf = (svc) => settings.order.indexOf(svc.id);
+  // Desktop tabs invariant: právě jeden viditelný panel, ať
+  // visible nastavil broadcast, štafeta, arbitr, otevření sady
+  // z historie nebo přepnutí režimu. Během odesílání frontou má
+  // přednost panel, který fronta právě přivedla dopředu.
+  if (!IS_MOBILE && settings.pillBehavior === 'tabs' && !fullService) {
+    const shownNow = SERVICES.filter((svc) =>
+      visible[svc.id] && isEnabled(svc))
+      .sort((a, b) => orderOf(a) - orderOf(b));
+    const front = sendFrontId
+      ? SERVICES.find((svc) => svc.id === sendFrontId && isEnabled(svc))
+      : null;
+    const pick = front || shownNow[0] ||
+      SERVICES.find((svc) => svc.ai && isEnabled(svc)) ||
+      SERVICES.find((svc) => isEnabled(svc));
+    for (const svc of SERVICES) visible[svc.id] = !!pick && svc.id === pick.id;
+  }
   for (const svc of SERVICES) {
     if (isShown(svc)) ensurePane(svc);
     if (!panes[svc.id]) continue;
@@ -674,7 +950,20 @@ const linkBackdrop = document.getElementById('link-backdrop');
 const linkTitle = document.getElementById('link-title');
 const linkInput = document.getElementById('link-input');
 const linkError = document.getElementById('link-error');
+const linkHostEl = document.getElementById('link-host');
 let linkService = null;
+// Varování pro potvrzení neznámé domény; po ruční úpravě vstupu
+// se přepočítá podle skutečného hostu.
+let linkWarning = '';
+function refreshLinkHost() {
+  if (!linkHostEl) return;
+  const info = window.PolyMindLink.inspectOpenUrl(linkInput.value);
+  const parts = [];
+  if (info?.host) parts.push(`⚠ ${info.scheme}//${info.host}`);
+  if (linkWarning) parts.push(linkWarning);
+  linkHostEl.textContent = parts.join(' · ');
+  linkHostEl.hidden = !parts.length;
+}
 
 async function readClipboardLink() {
   try {
@@ -690,9 +979,11 @@ async function readClipboardLink() {
 
 async function openLinkDialog(svc) {
   linkService = svc;
+  linkWarning = '';
   linkTitle.textContent = t('openLinkTitle', { name: svc.name });
   linkError.hidden = true;
   linkInput.value = '';
+  refreshLinkHost();
   linkBackdrop.hidden = false;
   if (IS_MOBILE) window.PolyMindMobile.syncBounds();
   // Předvyplnit ze schránky, když to platforma dovolí bez
@@ -700,6 +991,7 @@ async function openLinkDialog(svc) {
   const clipboard = await readClipboardLink();
   if (clipboard && !linkBackdrop.hidden && !linkInput.value) {
     linkInput.value = clipboard;
+    refreshLinkHost();
   }
   linkInput.focus();
   linkInput.select();
@@ -708,9 +1000,12 @@ async function openLinkDialog(svc) {
 function closeLinkDialog() {
   linkBackdrop.hidden = true;
   linkService = null;
+  linkWarning = '';
+  linkConfirmedValue = '';
   if (IS_MOBILE) window.PolyMindMobile.syncBounds();
 }
 
+let linkConfirmedValue = '';
 function confirmLinkDialog() {
   if (window.PolyMindLink.isAppStoreUrl(linkInput.value)) {
     diag('panel-store-blocked', { id: linkService?.id, via: 'open-link' });
@@ -718,16 +1013,35 @@ function confirmLinkDialog() {
     linkError.hidden = false;
     return;
   }
-  const url = window.PolyMindLink.normalizeOpenUrl(linkInput.value);
+  const info = window.PolyMindLink.inspectOpenUrl(linkInput.value);
+  const url = info?.url || null;
   if (!url || !linkService) {
+    // Vč. userinfo triku: skutečný host je vidět v link-host.
+    refreshLinkHost();
     linkError.textContent = t('openLinkInvalid');
     linkError.hidden = false;
     linkInput.focus();
     return;
   }
+  // Host nepatří službě panelu, http nebo localhost: nenačítat
+  // tiše do důvěryhodného panelu. První klik ukáže host a
+  // varování, druhý (stejná hodnota) teprve otevře.
+  const routedId = window.PolyMindLink.serviceIdForUrl(SERVICE_HOSTS, url);
+  const needsConfirm = routedId !== linkService.id ||
+    info.insecure || info.localhost;
+  if (needsConfirm && linkConfirmedValue !== linkInput.value) {
+    linkConfirmedValue = linkInput.value;
+    linkWarning = t('unknownLinkWarning', { host: info.host });
+    refreshLinkHost();
+    diag('open-link-confirm', { id: linkService.id, host: info.host,
+      routed: routedId, insecure: info.insecure,
+      localhost: info.localhost }, 'warn');
+    return;
+  }
+  linkConfirmedValue = '';
   const svc = linkService;
   closeLinkDialog();
-  diag('open-link', { id: svc.id, host: new URL(url).hostname });
+  diag('open-link', { id: svc.id, host: info.host });
   const view = ensurePane(svc);
   if (view) view.loadURL(url);
 }
@@ -740,6 +1054,7 @@ document.getElementById('link-paste').addEventListener('click', async () => {
   if (clipboard) {
     linkInput.value = clipboard;
     linkError.hidden = true;
+    refreshLinkHost();
   }
   linkInput.focus();
 });
@@ -750,6 +1065,12 @@ linkInput.addEventListener('keydown', (event) => {
   if (event.key === 'Enter') confirmLinkDialog();
   if (event.key === 'Escape') closeLinkDialog();
 });
+linkInput.addEventListener('input', () => {
+  linkConfirmedValue = '';
+  linkWarning = '';
+  linkError.hidden = true;
+  refreshLinkHost();
+});
 
 // Odkaz zvenku (Android intent „Otevřít v PolyMind“ z e-mailu):
 // nasměrovat do panelu podle domény, neznámou doménu do aktuálního
@@ -759,8 +1080,21 @@ function openExternalLink(rawUrl) {
     diag('panel-store-blocked', { via: 'external-link' });
     return;
   }
-  const url = window.PolyMindLink.normalizeOpenUrl(rawUrl);
-  if (!url) return;
+  const info = window.PolyMindLink.inspectOpenUrl(rawUrl);
+  if (!info?.url) {
+    // Odmítnutý odkaz (vč. userinfo triku) se aspoň ukáže
+    // s hostem, ne tiše zahodí.
+    if (info?.host) {
+      const status = document.getElementById('status');
+      if (status) {
+        status.textContent = `${t('openLinkInvalid')} ⚠ ${info.host}`;
+      }
+      diag('open-link-rejected', { host: info.host,
+        userinfo: !!info.userinfo }, 'warn');
+    }
+    return;
+  }
+  const url = info.url;
   const targetId = window.PolyMindLink.serviceIdForUrl(SERVICE_HOSTS, url);
   let svc = SERVICES.find((s) => s.id === targetId) || null;
   if (!svc) {
@@ -769,15 +1103,35 @@ function openExternalLink(rawUrl) {
       SERVICES.find((s) => s.ai && isEnabled(s));
   }
   if (!svc) return;
+  // Neznámá doména, http nebo localhost z intentu se nenačte
+  // tiše do důvěryhodného panelu: dialog ukáže skutečný host a
+  // otevře až po potvrzení uživatele.
+  if (!targetId || info.insecure || info.localhost) {
+    diag('open-link-confirm', { id: svc.id, host: info.host,
+      routed: targetId, insecure: info.insecure,
+      localhost: info.localhost, via: 'external-link' }, 'warn');
+    linkService = svc;
+    linkTitle.textContent = t('openLinkTitle', { name: svc.name });
+    linkError.hidden = true;
+    linkInput.value = url;
+    linkWarning = t('unknownLinkWarning', { host: info.host });
+    linkConfirmedValue = url;
+    refreshLinkHost();
+    linkBackdrop.hidden = false;
+    if (IS_MOBILE) window.PolyMindMobile.syncBounds();
+    document.getElementById('link-open')?.focus();
+    return;
+  }
   if (!isEnabled(svc)) {
     // Uživatel odkaz výslovně otevřel v PolyMind – panel povolit.
     settings.enabled[svc.id] = true;
     saveSettings();
     renderOrder();
     renderToggles();
+    renderArbiterOptions();
   }
   diag('open-link-external',
-    { id: svc.id, host: new URL(url).hostname, routed: !!targetId });
+    { id: svc.id, host: info.host, routed: !!targetId });
   const existed = !!panes[svc.id];
   if (settings.pillBehavior === 'tabs') {
     onShowToggle(svc, true);
@@ -1211,11 +1565,14 @@ function renderOrder() {
         settings.enabled[id] = enabledBox.checked;
         if (!enabledBox.checked) {
           visible[id] = false;
+          if (fullService === id) fullService = null;
+          clearPanelRuntimeState(svc);
           removePane(svc);
         }
         saveSettings();
         renderOrder();
         renderToggles();
+        renderArbiterOptions();
         applyVisible();
       });
       const name = document.createElement('span');
@@ -1325,11 +1682,31 @@ languageSelect.addEventListener('change', () => {
   renderLanguageOptions();
   renderOrder();
   renderToggles();
+  renderArbiterOptions();
   applyVisible();
   applyComposerMode();
   document.querySelectorAll('.continue-btn').forEach((btn) => {
     btn.textContent = `${t('continueButton')} ▴`;
   });
+  // Hlavičky existujících panelů a stavové tečky se samy
+  // nepřekreslí (renderToggles pilulky vytvoří znovu bez stavu).
+  const headTitles = { back: 'back', forward: 'forward',
+    reload: 'reload', home: 'home', reset: 'resetPanel',
+    link: 'openLink', close: 'closePanel' };
+  for (const svc of SERVICES) {
+    const pane = panes[svc.id];
+    if (pane) {
+      pane.querySelectorAll('[data-act]').forEach((btn) => {
+        const key = headTitles[btn.dataset.act];
+        if (key) {
+          btn.title = t(key);
+          btn.setAttribute('aria-label', t(key));
+        }
+      });
+    }
+    updatePillStatus(svc);
+  }
+  hideUsageTooltip();
   renderHistory();
   if (updateState) renderUpdate(updateState);
 });
@@ -1621,6 +1998,19 @@ function renderHistory() {
 historySearch.addEventListener('input', renderHistory);
 document.getElementById('history-clear').addEventListener('click', () => {
   sendHistory = [];
+  expandedHistory.clear();
+  saveExpandedHistory();
+  // Výsledky štafety/arbitra jsou součástí historie; po vymazání
+  // nesmí zůstat v úložišti ani v paměti.
+  relayResult = null;
+  arbiterResult = null;
+  try {
+    localStorage.removeItem('relayResult');
+    localStorage.removeItem('arbiterResult');
+  } catch { /* úložiště nedostupné */ }
+  if (conversationEntry) hideConversation();
+  const note = document.getElementById('history-note');
+  if (note) note.hidden = true;
   saveHistory();
   renderHistory();
 });
@@ -1629,16 +2019,28 @@ setPolymindOpen(polymindOpen);
 // Skript, který se spustí uvnitř stránky AI: najde vstupní pole a vloží
 // text (nebo použije předvyplněný z ?q=). Vrací { ok, detail, button }
 // kde button jsou souřadnice odesílacího tlačítka pro důvěryhodný klik.
-function buildInjectScript(text, serviceId, mode = 'new') {
+function buildInjectScript(text, serviceId, mode = 'new', options = {}) {
+  const inputWaitMs = Math.max(5000,
+    Math.min(60000, options.inputWaitMs || 15000));
   return `(async () => {
     const TEXT = ${JSON.stringify(text)};
     const SERVICE = ${JSON.stringify(serviceId || '')};
     const MODE = ${JSON.stringify(mode)};
+    const INPUT_WAIT_MS = ${inputWaitMs};
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     const visibleEl = (el) => {
       const r = el.getBoundingClientRect();
       const style = getComputedStyle(el);
-      return r.width > 80 && r.height > 18 && style.visibility !== 'hidden' && style.display !== 'none';
+      return r.width > 80 && r.height > 18 &&
+        style.visibility !== 'hidden' && style.display !== 'none' &&
+        style.opacity !== '0' && !el.disabled && !el.readOnly;
+    };
+    const visibleButton = (el) => {
+      const r = el.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0) return false;
+      const style = getComputedStyle(el);
+      return style.visibility !== 'hidden' &&
+        style.display !== 'none' && style.opacity !== '0';
     };
     const findInput = () => {
       const candidates = [...document.querySelectorAll(
@@ -1649,7 +2051,11 @@ function buildInjectScript(text, serviceId, mode = 'new') {
         const hint = ((el.getAttribute('placeholder') || '') + ' ' +
           (el.getAttribute('aria-label') || '') + ' ' +
           (el.getAttribute('data-placeholder') || '')).toLowerCase();
-        if (/search|hledat|e-?mail|password|heslo/.test(hint)) return { el, score: -1 };
+        if (/search|hledat|e-?mail|password|heslo/.test(hint) ||
+            el.type === 'search' ||
+            el.getAttribute('role') === 'searchbox') {
+          return { el, score: -1 };
+        }
         const r = el.getBoundingClientRect();
         let score = r.width;
         if (/ask|message|prompt|zpráv|napiš|chat|agent|task|úkol|anything|cokoliv|copilot/.test(hint)) score += 10000;
@@ -1660,10 +2066,25 @@ function buildInjectScript(text, serviceId, mode = 'new') {
     };
     const valueOf = (el) => (el.value !== undefined ? el.value : el.textContent || '');
     // Některé editory (Kimi) při vložení textu zahodí konce řádků a slova
-    // slepí; ověření proto porovnává text bez bílých znaků.
-    const squash = (value) => String(value || '').replace(/\\s+/g, '');
+    // slepí; ověření proto porovnává celý text bez bílých znaků
+    // (normalizovaně: NFC, bez zero-width, jednotné uvozovky).
+    // Jen prvních 40 znaků nestačí: oříznutý dlouhý prompt ani
+    // starý text se stejným začátkem se nesmí odeslat jako nový.
+    const squash = (value) => String(value || '')
+      .normalize('NFC')
+      .replace(/[\u200b-\u200d\ufeff]/g, '')
+      .replace(/[\u2018\u2019]/g, "'")
+      .replace(/[\u201c\u201d]/g, '"')
+      .replace(/\\s+/g, '');
     const containsText = (value) =>
-      squash(value).includes(squash(TEXT.slice(0, 40)));
+      squash(value).includes(squash(TEXT));
+    // Pole drží jen začátek promptu (editor ho ořízl na limit).
+    const truncatedText = (value) => {
+      const held = squash(value);
+      const wanted = squash(TEXT);
+      return held.length >= 40 && held.length < wanted.length &&
+        wanted.startsWith(held);
+    };
     // V contenteditable vkládat po odstavcích: prostý insertText v něm
     // konce řádků ztratí, insertParagraph je zachová.
     const insertRichText = (text) => {
@@ -1690,28 +2111,22 @@ function buildInjectScript(text, serviceId, mode = 'new') {
     if (SERVICE === 'muse' && MODE === 'new') {
       const labelOf = (b) => ((b.getAttribute('aria-label') || '') + ' ' +
         (b.title || '') + ' ' + (b.textContent || '')).trim().toLowerCase();
+      // Jen skutečně viditelná tlačítka: skryté (hover-only,
+      // zavřené menu) se nekliká – hover řádku výše ho má
+      // nejdřív zviditelnit, jinak klik patří jinému prvku.
       const allButtons = () =>
         [...document.querySelectorAll('button, a, [role="button"], [role="menuitem"]')]
-          .filter((b) => {
-            const r = b.getBoundingClientRect();
-            return r.width > 0 && r.height > 0;
-          });
+          .filter(visibleButton);
       const isAttach = (b) => /příloh|attach|file|soubor|fot|photo|image|obrázek/.test(labelOf(b));
       const clickDirectNewChat = () => {
-        // I skryté tlačítko (objevuje se až po najetí na řádek) jde
-        // kliknout; nadpis „Postranní chaty“ a jeho možnosti vynechat.
-        const candidates = [...document.querySelectorAll(
-          'button, a, [role="button"], [role="menuitem"]')]
+        // Jen viditelné tlačítko; nadpis „Postranní chaty“ a jeho
+        // možnosti vynechat.
+        const candidates = allButtons()
           .filter((b) => !isAttach(b))
           .filter((b) => {
             const label = labelOf(b);
             if (/^postranní chaty|^side chats|možnosti|options/.test(label)) return false;
             return /nový postranní chat|new side chat|nový chat|new chat|nová konverzace|new conversation|vytvořit chat|create chat/.test(label);
-          })
-          .sort((a, b) => {
-            const ra = a.getBoundingClientRect();
-            const rb = b.getBoundingClientRect();
-            return (rb.width > 0) - (ra.width > 0);
           });
         const btn = candidates[0];
         if (btn) { btn.click(); return labelOf(btn).slice(0, 40); }
@@ -1842,7 +2257,11 @@ function buildInjectScript(text, serviceId, mode = 'new') {
     }
 
     let input = null;
-    for (let i = 0; i < 60 && !input; i++) { input = findInput(); if (!input) await sleep(250); }
+    const inputDeadline = Date.now() + INPUT_WAIT_MS;
+    while (!input && Date.now() < inputDeadline) {
+      input = findInput();
+      if (!input) await sleep(250);
+    }
     if (!input) return JSON.stringify({ ok: false, detail: ${JSON.stringify(t('noInput'))} });
 
     input.focus();
@@ -1883,6 +2302,9 @@ function buildInjectScript(text, serviceId, mode = 'new') {
       return JSON.stringify({
         ok: false,
         detail: ${JSON.stringify(t('insertFailed'))},
+        truncated: truncatedText(valueOf(input)),
+        heldLength: valueOf(input).length,
+        wantedLength: TEXT.length,
         valuePreview: valueOf(input).slice(0, 120),
       });
     }
@@ -1891,8 +2313,13 @@ function buildInjectScript(text, serviceId, mode = 'new') {
     const dialog = document.querySelector('[role="dialog"], [role="alertdialog"]');
     if (dialog) {
       const confirm = [...dialog.querySelectorAll('button, [role="button"]')]
-        .find((b) => /^(send|odeslat|confirm|potvrdit|continue|pokračovat)/i.test(
-          ((b.getAttribute('aria-label') || '') + ' ' + (b.textContent || '')).trim()));
+        .filter(visibleButton)
+        .find((b) => {
+          const label = ((b.getAttribute('aria-label') || '') + ' ' +
+            (b.textContent || '')).trim().toLowerCase();
+          return /^(send|odeslat|confirm|potvrdit|continue|pokračovat)\\b/.test(label) &&
+            !/new chat|restart|running|prune/.test(label);
+        });
       if (confirm && !confirm.disabled) {
         const r = confirm.getBoundingClientRect();
         return JSON.stringify({
@@ -1904,25 +2331,38 @@ function buildInjectScript(text, serviceId, mode = 'new') {
     }
 
     const inputRect = input.getBoundingClientRect();
+    // Kandidát musí být viditelný a blízko vstupu: vzdálené
+    // „Create new chat“ v postranním panelu nesmí vyhrát nad
+    // rohovou ikonou composeru jen kvůli podřetězci v popisku.
+    const nearInput = (r) =>
+      r.left < inputRect.right + 90 && r.right > inputRect.left - 90 &&
+      r.top < inputRect.bottom + 110 && r.bottom > inputRect.top - 90;
+    const excludedLabel = (label) =>
+      /new chat|new conversation|nový chat|nová konverzace|restart|running|prune|stop|zastavit|cancel|zrušit|attach|příloh|upload|microphone|mikrofon|voice|hlas|model|search|hledat|settings|nastavení|sign in|log in|download|feedback|zpětná vazba/
+        .test(label);
     const buttons = [...document.querySelectorAll('button, [role="button"]')]
       .filter((b) => {
         const r = b.getBoundingClientRect();
-        return r.width > 10 && r.height > 10 && r.width < 220 && !b.disabled &&
-          b.getAttribute('aria-disabled') !== 'true';
+        return r.width > 10 && r.height > 10 && r.width < 220 &&
+          !b.disabled && b.getAttribute('aria-disabled') !== 'true' &&
+          visibleButton(b) && nearInput(r);
       });
     const scored = buttons.map((b) => {
       const label = ((b.getAttribute('aria-label') || '') + ' ' + (b.title || '') + ' ' +
-        (b.textContent || '')).toLowerCase().trim();
+        (b.textContent || '')).toLowerCase().replace(/\\s+/g, ' ').trim();
       const r = b.getBoundingClientRect();
       let score = -1;
-      if (/send|odeslat|submit|spustit|start|run|create|vytvořit|ask|zeptat/.test(label)) score = 100;
-      else if (b.type === 'submit') score = 60;
+      if (label && excludedLabel(label)) score = -1;
+      else if (/^(send|odeslat|submit|send message|odeslat zprávu|ask|zeptat se|spustit|start|run|start agent|run agent)$/.test(label)) score = 100;
+      else if (/^(create|vytvořit)( agent| task| úkol)?$/.test(label)) score = 80;
+      else if (/^(send|odeslat)\\b/.test(label)) score = 85;
       else if (!label && r.left > inputRect.left + inputRect.width / 2 &&
-               r.top > inputRect.top - 40 && r.top < inputRect.bottom + 80) score = 50;
+               r.top > inputRect.top - 40 && r.top < inputRect.bottom + 80) score = 70;
+      else if (b.type === 'submit') score = 60;
       if (score >= 0) {
         // Odesílací tlačítko bývá v pravém dolním rohu vstupu (DeepSeek:
         // modrý kruh vpravo dole); příloha a přepínače jsou dál od rohu.
-        score -= Math.hypot(r.right - inputRect.right, r.bottom - inputRect.bottom) / 10;
+        score -= Math.hypot(r.right - inputRect.right, r.bottom - inputRect.bottom) / 8;
       }
       return { b, score, r, label };
     }).filter((c) => c.score >= 0).sort((a, b) => b.score - a.score);
@@ -1941,42 +2381,74 @@ function buildInjectScript(text, serviceId, mode = 'new') {
   })()`;
 }
 
-// Ověří, jestli zadání z pole zmizelo (odeslalo se) nebo se změnila URL.
+// Ověří, jestli zadání z pole zmizelo (odeslalo se). Porovnává
+// se celý text normalizovaně; oříznutý zbytek promptu v poli
+// znamená „neodesláno“, ne úspěch.
 function buildCheckSentScript(text, urlBefore) {
   return `(() => {
     const done = (v) => JSON.stringify(v);
     const TEXT = ${JSON.stringify(text)};
-    // Změna URL sama o sobě odeslání nedokazuje (modaly, přesměrování).
     const inputs = [...document.querySelectorAll(
       'textarea, [contenteditable], div[role="textbox"], input[type="text"]')];
-    const squash = (value) => String(value || '').replace(/\\s+/g, '');
-    const needle = squash(TEXT.slice(0, 40));
+    const squash = (value) => String(value || '')
+      .normalize('NFC')
+      .replace(/[\u200b-\u200d\ufeff]/g, '')
+      .replace(/[\u2018\u2019]/g, "'")
+      .replace(/[\u201c\u201d]/g, '"')
+      .replace(/\\s+/g, '');
+    const needle = squash(TEXT);
     return done(!inputs.some((el) => {
       const value = el.value !== undefined ? el.value : el.textContent || '';
-      return squash(value).includes(needle);
+      const held = squash(value);
+      return held.includes(needle) ||
+        (held.length >= 40 && held.length < needle.length &&
+         needle.startsWith(held));
     }));
   })()`;
 }
 
-function waitForLoad(view, timeoutMs = 20000) {
+// Čekání na načtení po loadURL: did-finish-load předchozí
+// navigace nesmí čekání ukončit dřív, než nová navigace vůbec
+// začne. Finish platí až po startu (did-start-loading /
+// did-navigate; mobilní adapter start hlásí jako did-navigate).
+function waitForLoad(view, timeoutMs = 20000, targetUrl = '') {
   return new Promise((resolve) => {
+    let started = false;
     const done = () => { cleanup(); resolve(); };
     const timer = setTimeout(done, timeoutMs);
+    // Navigace bez start události (stejná stránka / in-page):
+    // když už view ukazuje cílovou URL, nečekat celý timeout.
+    const fallback = setTimeout(() => {
+      try {
+        if (targetUrl && view.getURL() === targetUrl) done();
+      } catch { /* view mezitím zmizel */ }
+    }, 3500);
+    const onStart = () => { started = true; };
+    const onFinish = () => { if (started) done(); };
+    const onInPage = () => { started = true; done(); };
     const cleanup = () => {
       clearTimeout(timer);
-      view.removeEventListener('did-finish-load', done);
-      view.removeEventListener('did-fail-load', done);
+      clearTimeout(fallback);
+      view.removeEventListener('did-start-loading', onStart);
+      view.removeEventListener('did-navigate', onStart);
+      view.removeEventListener('did-navigate-in-page', onInPage);
+      view.removeEventListener('did-finish-load', onFinish);
+      view.removeEventListener('did-fail-load', onFinish);
     };
-    view.addEventListener('did-finish-load', done);
-    view.addEventListener('did-fail-load', done);
+    view.addEventListener('did-start-loading', onStart);
+    view.addEventListener('did-navigate', onStart);
+    view.addEventListener('did-navigate-in-page', onInPage);
+    view.addEventListener('did-finish-load', onFinish);
+    view.addEventListener('did-fail-load', onFinish);
   });
 }
 
 function newChatUrl(svc, text) {
-  // Grok a Claude umí prompt předvyplnit z URL (?q=); zbytek se
-  // dopíše/odešle injekcí jako u ostatních.
-  if (svc.id === 'grok') return `https://grok.com/?q=${encodeURIComponent(text)}`;
-  if (svc.id === 'claude') return `https://claude.ai/new?q=${encodeURIComponent(text)}`;
+  // Grok a Claude umí prompt předvyplnit z URL (?q=), ale jen
+  // krátký (QUERY_PROMPT_MAX_LENGTH); dlouhý prompt jde
+  // navigací na novou konverzaci + injekcí jako u ostatních.
+  const queryUrl = queryPromptUrl(svc, text);
+  if (queryUrl) return queryUrl;
   // Copilot bez jistého přihlášení: nová konverzace přes login
   // vstup, ne přes marketingovou landing stránku.
   if (svc.signInUrl && homeUrl(svc) === svc.signInUrl) {
@@ -1985,73 +2457,122 @@ function newChatUrl(svc, text) {
   return svc.newChat;
 }
 
-// Záložní odeslání uvnitř stránky: klik na odesílací tlačítko podle
-// popisku, jinak syntetický Enter.
+// Záložní odeslání uvnitř stránky: klik jen na viditelné
+// tlačítko blízko vstupu s přesným popiskem (ne první tlačítko
+// s podřetězcem send/start/run kdekoli na stránce), jinak rohová
+// ikona composeru, jinak syntetický Enter do vstupu.
 function buildSendScript() {
   return `(() => {
-    const buttons = [...document.querySelectorAll('button, [role="button"]')]
-      .filter((b) => !b.disabled && b.getAttribute('aria-disabled') !== 'true');
-    const btn = buttons.find((b) => {
-      const label = ((b.getAttribute('aria-label') || '') + ' ' + (b.title || '') +
-        ' ' + (b.textContent || '')).toLowerCase();
-      return /send|odeslat|submit|spustit|start|run/.test(label);
-    });
-    if (btn) { btn.click(); return JSON.stringify('click'); }
+    const visibleButton = (el) => {
+      const r = el.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0) return false;
+      const style = getComputedStyle(el);
+      return style.visibility !== 'hidden' &&
+        style.display !== 'none' && style.opacity !== '0';
+    };
     const field = [...document.querySelectorAll(
       'textarea, [contenteditable], div[role="textbox"]')]
-      .filter((el) => el.getBoundingClientRect().width > 80)
+      .filter((el) => {
+        const r = el.getBoundingClientRect();
+        const hint = ((el.getAttribute('placeholder') || '') + ' ' +
+          (el.getAttribute('aria-label') || '')).toLowerCase();
+        return r.width > 80 && r.height > 18 && visibleButton(el) &&
+          el.getAttribute('contenteditable') !== 'false' &&
+          el.type !== 'search' &&
+          el.getAttribute('role') !== 'searchbox' &&
+          !/search|hledat|e-?mail|password|heslo/.test(hint);
+      })
       .sort((a, b) => b.getBoundingClientRect().width -
         a.getBoundingClientRect().width)[0];
-    if (field) {
-      const fr = field.getBoundingClientRect();
-      const corner = buttons
-        .map((b) => ({ b, r: b.getBoundingClientRect() }))
-        .filter(({ b, r }) => r.width > 10 && r.width < 80 && r.height < 80 &&
-          r.left > fr.left + fr.width / 2 && r.top > fr.top - 40 &&
-          r.top < fr.bottom + 80 &&
-          !((b.getAttribute('aria-label') || '') + (b.textContent || '')).trim())
-        .sort((a, b) =>
-          Math.hypot(a.r.right - fr.right, a.r.bottom - fr.bottom) -
-          Math.hypot(b.r.right - fr.right, b.r.bottom - fr.bottom))[0];
-      if (corner) { corner.b.click(); return JSON.stringify('corner-click'); }
-    }
-    const input = document.activeElement;
-    if (input) {
-      for (const type of ['keydown', 'keypress', 'keyup']) {
-        input.dispatchEvent(new KeyboardEvent(type, {
-          key: 'Enter', code: 'Enter', keyCode: 13, which: 13,
-          bubbles: true, cancelable: true,
-        }));
+    if (!field) return JSON.stringify('no-input');
+    const fr = field.getBoundingClientRect();
+    const nearInput = (r) =>
+      r.left < fr.right + 90 && r.right > fr.left - 90 &&
+      r.top < fr.bottom + 110 && r.bottom > fr.top - 90;
+    const labelOf = (b) => ((b.getAttribute('aria-label') || '') + ' ' +
+      (b.title || '') + ' ' + (b.textContent || ''))
+      .toLowerCase().replace(/\\s+/g, ' ').trim();
+    const excluded = (label) =>
+      /new chat|new conversation|nový chat|nová konverzace|restart|running|prune|stop|zastavit|cancel|zrušit|attach|příloh|upload|microphone|mikrofon|voice|hlas|model|search|hledat|settings|nastavení|sign in|log in|download|feedback|zpětná vazba/
+        .test(label);
+    const buttons = [...document.querySelectorAll('button, [role="button"]')]
+      .filter((b) => !b.disabled &&
+        b.getAttribute('aria-disabled') !== 'true' &&
+        visibleButton(b) && nearInput(b.getBoundingClientRect()));
+    const scored = buttons.map((b) => {
+      const label = labelOf(b);
+      const r = b.getBoundingClientRect();
+      let score = -1;
+      if (label && excluded(label)) score = -1;
+      else if (/^(send|odeslat|submit|send message|odeslat zprávu|ask|zeptat se|spustit|start|run|start agent|run agent)$/.test(label)) score = 100;
+      else if (/^(create|vytvořit)( agent| task| úkol)?$/.test(label)) score = 80;
+      else if (/^(send|odeslat)\\b/.test(label)) score = 85;
+      else if (!label && r.width < 80 && r.height < 80 &&
+               r.left > fr.left + fr.width / 2 &&
+               r.top > fr.top - 40 && r.top < fr.bottom + 80) score = 70;
+      else if (b.type === 'submit') score = 60;
+      if (score >= 0) {
+        score -= Math.hypot(r.right - fr.right, r.bottom - fr.bottom) / 8;
       }
+      return { b, score, label };
+    }).filter((c) => c.score >= 0).sort((a, b) => b.score - a.score);
+    if (scored.length) {
+      scored[0].b.click();
+      return JSON.stringify(scored[0].label ? 'click' : 'corner-click');
+    }
+    field.focus();
+    for (const type of ['keydown', 'keypress', 'keyup']) {
+      field.dispatchEvent(new KeyboardEvent(type, {
+        key: 'Enter', code: 'Enter', keyCode: 13, which: 13,
+        bubbles: true, cancelable: true,
+      }));
     }
     return JSON.stringify('enter');
   })()`;
 }
 
 async function sendToServiceNow(svc, text, mode = 'new') {
+  const generation = paneGeneration[svc.id] || 0;
   const view = await ensureViewReady(svc);
   if (!view) return { ok: false, detail: t('pickAi'), url: '' };
+  // Reset/vypnutí panelu během odesílání: staré view už neplatí.
+  const stale = () => (paneGeneration[svc.id] || 0) !== generation ||
+    views[svc.id] !== view;
+  const resetResult = () => ({ ok: false, detail: t('resetPanel'), url: '' });
+  if (stale()) return resetResult();
   const currentUrl = () => {
     try {
       const url = view.getURL();
-      return isRememberedUrl(svc, url) ? url : '';
+      return isRememberedUrl(svc, url) ? stripPromptQuery(url) : '';
     } catch { return ''; }
   };
+  // Copilot přes login vstup: po přihlášení se chat objeví až
+  // po přesměrování, injekce na composer čeká déle než obvykle.
+  const viaSignIn = mode === 'new' && svc.signInUrl &&
+    homeUrl(svc) === svc.signInUrl;
   if (mode === 'new') {
-    const loaded = waitForLoad(view);
-    view.loadURL(newChatUrl(svc, text));
+    const targetUrl = newChatUrl(svc, text);
+    const loaded = waitForLoad(view, viaSignIn ? 30000 : 20000, targetUrl);
+    view.loadURL(targetUrl);
     await loaded;
+    if (stale()) return resetResult();
   }
   // Follow-up: žádná navigace, prompt jde do aktuálního vlákna panelu.
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   let filled;
+  const inputWaitMs = viaSignIn ? 45000 : 15000;
   const runFill = async () => {
-    const raw = await Promise.race([
-      view.executeJavaScript(buildInjectScript(text, svc.id, mode)),
-      new Promise((resolve) => setTimeout(
-        () => resolve(JSON.stringify({ ok: false, detail: t('timeout') })), 30000)),
-    ]);
-    return typeof raw === 'string' ? JSON.parse(raw) : raw;
+    try {
+      const raw = await execInView(view,
+        buildInjectScript(text, svc.id, mode, { inputWaitMs }),
+        inputWaitMs + 20000, 'inject');
+      return typeof raw === 'string' ? JSON.parse(raw) : raw;
+    } catch (err) {
+      if (err.code === 'exec-timeout') {
+        return { ok: false, detail: t('timeout') };
+      }
+      throw err;
+    }
   };
   try {
     try {
@@ -2065,13 +2586,16 @@ async function sendToServiceNow(svc, text, mode = 'new') {
     // Stránka během injekce navigovala (auto-submit, nový chat) a
     // výsledek nešel přenést; ověř, jestli se zadání odeslalo.
     await sleep(1200);
+    if (stale()) return resetResult();
     try {
-      const sent = await view.executeJavaScript(
-        buildCheckSentScript(text, newChatUrl(svc, text)));
+      const sent = await execInView(view,
+        buildCheckSentScript(text, newChatUrl(svc, text)), 8000,
+        'check-sent');
       if (sent === true || sent === 'true') return { ok: true, detail: t('sent'), url: currentUrl() };
     } catch { /* stránka se ještě načítá */ }
     return { ok: false, detail: `fill: ${err.message || err}`, url: currentUrl() };
   }
+  if (stale()) return resetResult();
   if (!filled.ok && filled.detail === t('timeout')) {
     // Injekce se do 30 s nevrátila — typicky stránka, která se
     // při prvním pokusu teprve donačítala na pozadí. Panel je
@@ -2087,6 +2611,8 @@ async function sendToServiceNow(svc, text, mode = 'new') {
   if (!filled.ok) {
     diag('inject-failed', {
       service: svc.id, mode, detail: filled.detail,
+      truncated: !!filled.truncated,
+      heldLength: filled.heldLength, wantedLength: filled.wantedLength,
       valuePreview: filled.valuePreview,
     }, 'warn');
     return { ...filled, url: currentUrl() };
@@ -2094,8 +2620,8 @@ async function sendToServiceNow(svc, text, mode = 'new') {
 
   const checkSent = async () => {
     try {
-      const sent = await view.executeJavaScript(
-        buildCheckSentScript(text, filled.url));
+      const sent = await execInView(view,
+        buildCheckSentScript(text, filled.url), 8000, 'check-sent');
       return sent === true || sent === 'true';
     } catch { return false; }
   };
@@ -2109,7 +2635,7 @@ async function sendToServiceNow(svc, text, mode = 'new') {
   const attempts = [];
   attempts.push(['enter', async () => {
     try {
-      await view.executeJavaScript(`(() => {
+      await execInView(view, `(() => {
         const field = [...document.querySelectorAll(
           'textarea, [contenteditable], div[role="textbox"]')]
           .filter((el) => el.getBoundingClientRect().width > 80)
@@ -2117,7 +2643,7 @@ async function sendToServiceNow(svc, text, mode = 'new') {
             a.getBoundingClientRect().width)[0];
         if (field) field.focus();
         return true;
-      })()`);
+      })()`, 8000, 'focus-input');
     } catch { /* fokus zkusíme i tak */ }
     view.focus();
     view.sendInputEvent({ type: 'keyDown', keyCode: 'Enter' });
@@ -2133,7 +2659,7 @@ async function sendToServiceNow(svc, text, mode = 'new') {
     }]);
   }
   attempts.push(['script', async () => {
-    await view.executeJavaScript(buildSendScript());
+    await execInView(view, buildSendScript(), 8000, 'send-script');
   }]);
   attempts.push(['ctrl-enter', () => {
     view.focus();
@@ -2145,6 +2671,7 @@ async function sendToServiceNow(svc, text, mode = 'new') {
   let lastError = null;
   const tried = [];
   for (const [name, attempt] of attempts) {
+    if (stale()) return resetResult();
     try {
       await attempt();
     } catch (err) {
@@ -2185,6 +2712,7 @@ async function sendToServiceNow(svc, text, mode = 'new') {
 const enqueueSend = window.PolyMindSendQueue.createSendQueue({
   needsFront: () => IS_MOBILE || settings.pillBehavior === 'tabs',
   bringToFront: (svc) => {
+    sendFrontId = svc.id;
     fullService = null;
     if (!IS_MOBILE && settings.pillBehavior === 'tabs') {
       for (const other of SERVICES) visible[other.id] = other.id === svc.id;
@@ -2199,7 +2727,10 @@ const enqueueSend = window.PolyMindSendQueue.createSendQueue({
     diag('send-front', { service: svc.id, mobile: IS_MOBILE });
   },
   clearFront: () => {
+    sendFrontId = null;
     if (IS_MOBILE) window.PolyMindMobile.setSendFront?.(null);
+    // Po uvolnění fronty tabs invariant znovu srovná panely.
+    if (!IS_MOBILE && settings.pillBehavior === 'tabs') applyVisible();
   },
   // Krátké ustálení po přepnutí dopředu, ať nativní vrstva
   // panel skutečně zobrazí a timery stránky běží naplno.
@@ -2209,11 +2740,6 @@ const enqueueSend = window.PolyMindSendQueue.createSendQueue({
 
 function sendToService(svc, text, mode = 'new') {
   return enqueueSend(svc, () => sendToServiceNow(svc, text, mode));
-}
-
-function sameTargetSet(entry, ids) {
-  const entryIds = entry.targets.map((target) => target.id);
-  return entryIds.length === ids.length && ids.every((id) => entryIds.includes(id));
 }
 
 // URL konverzací se po pár sekundách dočtou, protože nová vlákna
@@ -2226,8 +2752,10 @@ function refreshEntryUrls(entry) {
       const svc = SERVICES.find((svc2) => svc2.id === target.id);
       try {
         const url = views[target.id] ? views[target.id].getURL() : '';
-        if (svc && isRememberedUrl(svc, url) && url !== target.url) {
-          target.url = url;
+        const cleanUrl = stripPromptQuery(url);
+        if (svc && isRememberedUrl(svc, cleanUrl) &&
+            cleanUrl !== target.url) {
+          target.url = cleanUrl;
           changed = true;
         }
       } catch { /* panel mezitím zmizel */ }
@@ -2242,7 +2770,7 @@ function refreshEntryUrls(entry) {
 function recordHistory(mode, text, outcomes, extra = {}) {
   const ids = outcomes.map((o) => o.svc.id);
   if (mode === 'continue') {
-    const existing = sendHistory.find((entry) => sameTargetSet(entry, ids));
+    const existing = findContinueEntry(sendHistory, ids);
     if (existing) {
       existing.followUps = existing.followUps || [];
       existing.followUps.push({
@@ -2253,7 +2781,7 @@ function recordHistory(mode, text, outcomes, extra = {}) {
         const target = existing.targets.find((t2) => t2.id === outcome.svc.id);
         if (target) {
           target.ok = outcome.ok;
-          if (outcome.url) target.url = outcome.url;
+          if (outcome.url) target.url = stripPromptQuery(outcome.url);
         }
       }
       sendHistory = [existing, ...sendHistory.filter((e) => e !== existing)];
@@ -2268,7 +2796,10 @@ function recordHistory(mode, text, outcomes, extra = {}) {
     at: new Date().toISOString(),
     mode,
     prompt: text,
-    targets: outcomes.map((o) => ({ id: o.svc.id, ok: o.ok, url: o.url })),
+    targets: outcomes.map((o) => ({
+      id: o.svc.id, ok: o.ok,
+      url: o.url ? stripPromptQuery(o.url) : '',
+    })),
     followUps: [],
     ...extra,
   };
@@ -2316,6 +2847,7 @@ function buildExtractScript() {
     els = [...els, ...leaf]
       .sort((a, b) => (a.compareDocumentPosition(b) &
         Node.DOCUMENT_POSITION_FOLLOWING) ? -1 : 1);
+    let lastBlockEl = null;
     for (const el of els) {
       if (el.closest('nav, aside, header, footer, button, [role="navigation"]')) continue;
       if (el.tagName === 'LI' && el.querySelector('p')) continue;
@@ -2327,15 +2859,43 @@ function buildExtractScript() {
       if (blocks.some((kept) => kept.includes(text) || text.includes(kept))) continue;
       seen.add(text);
       blocks.push(text.slice(0, 6000));
+      lastBlockEl = el;
     }
-    const generating = [...document.querySelectorAll('button, [role="button"]')]
+    // Generování = viditelné Stop jen v blízkosti composeru nebo
+    // poslední odpovědi. Cizí Stop tlačítko jinde na stránce
+    // (jiná konverzace, přehrávač, nastavení) capture neblokuje.
+    const composer = [...document.querySelectorAll(
+      'textarea, [contenteditable], div[role="textbox"]')]
+      .filter((el) => el.getBoundingClientRect().width > 80)
+      .sort((a, b) => b.getBoundingClientRect().width -
+        a.getBoundingClientRect().width)[0];
+    const anchors = [composer, lastBlockEl]
+      .filter(Boolean)
+      .map((el) => el.getBoundingClientRect());
+    const nearAnchor = (r) => anchors.some((a) =>
+      r.left < a.right + 120 && r.right > a.left - 120 &&
+      r.top < a.bottom + 160 && r.bottom > a.top - 160);
+    const generating = anchors.length > 0 &&
+      [...document.querySelectorAll('button, [role="button"]')]
       .some((b) => {
         const r = b.getBoundingClientRect();
-        if (r.width === 0 || r.height === 0) return false;
+        if (r.width === 0 || r.height === 0 || !nearAnchor(r)) {
+          return false;
+        }
+        const style = getComputedStyle(b);
+        if (style.visibility === 'hidden' ||
+            style.display === 'none' || style.opacity === '0') {
+          return false;
+        }
         const label = ((b.getAttribute('aria-label') || '') + ' ' +
-          (b.title || '') + ' ' + (b.textContent || '') + ' ' +
-          (typeof b.className === 'string' ? b.className : '')).toLowerCase();
-        return /stop|zastavit|přerušit|arrêter|detener|parar|остановить/.test(label);
+          (b.title || '') + ' ' + (b.textContent || ''))
+          .toLowerCase().replace(/\\s+/g, ' ').trim();
+        if (/^(stop|zastavit|přerušit|arrêter|detener|parar|остановить)\\b/.test(label)) {
+          return true;
+        }
+        // Ikonové Stop bez popisku: třída se stop tokenem.
+        return !label && typeof b.className === 'string' &&
+          /(^|[\\s_-])stop([\\s_-]|$)/i.test(b.className);
       });
     return JSON.stringify({ blocks: blocks.slice(-160), generating });
   })()`;
@@ -2344,59 +2904,75 @@ function buildExtractScript() {
 async function extractBlocks(svc) {
   const view = await ensureViewReady(svc);
   if (!view) return { blocks: [] };
-  const raw = await view.executeJavaScript(buildExtractScript());
+  const raw = await execInView(view, buildExtractScript(), 10000,
+    'extract');
   return typeof raw === 'string' ? JSON.parse(raw) : raw;
 }
 
 async function waitForAnswer(svc, promptText, before, token) {
-  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const normalizedPrompt = promptText.replace(/\s+/g, ' ');
   const started = Date.now();
+  const generation = paneGeneration[svc.id] || 0;
   let lastText = '';
   let stable = 0;
+  let sawGenerating = false;
+  // Zrušení (Stop relay/arbitr) i reset panelu musí čekání
+  // ukončit hned, ne až po dalším pollu / timeoutu skriptu.
+  const checkCancelled = () => {
+    if (token?.cancelled) throw { cancelled: true };
+    if ((paneGeneration[svc.id] || 0) !== generation) {
+      throw new Error(t('resetPanel'));
+    }
+  };
+  const sleepCancellable = async (ms) => {
+    const until = Date.now() + ms;
+    while (Date.now() < until) {
+      checkCancelled();
+      await new Promise((r) =>
+        setTimeout(r, Math.min(100, until - Date.now())));
+    }
+    checkCancelled();
+  };
   while (Date.now() - started < 300000) {
-    if (token.cancelled) throw { cancelled: true };
-    await sleep(1500);
+    checkCancelled();
+    await sleepCancellable(1500);
     let data;
     try {
       data = await extractBlocks(svc);
-    } catch {
-      continue; // stránka naviguje, zkus znovu
+    } catch (err) {
+      checkCancelled();
+      continue; // stránka naviguje / extract timeout, zkus znovu
     }
-    // Stavové texty panelu (hledání na webu, přerušený požadavek…)
-    // nejsou odpověď — bez filtru je štafeta předala dál jako příspěvek.
-    const statusLike = (block) => block.length < 160 &&
-      /^(požadavek byl přerušen|request interrupted|prohledáno na webu|searched the web|hledám na webu|searching the web|přemýšlím|přemýšlí|thinking|generuji|generating|čekám|waiting)/i
-        .test(block);
+    checkCancelled();
+    if (data.generating) sawGenerating = true;
+    // Stavové texty panelu (Thought for…, Working…, Searching…
+    // vč. lokalizací) nejsou odpověď; heading-only capture
+    // (1 blok ≤160 znaků) se nepřijme jako hotová odpověď.
     const fresh = (data.blocks || []).filter((block) =>
-      !before.has(block) && !statusLike(block) &&
+      !before.has(block) && !isStatusBlock(block) &&
       !(block.length >= 12 && normalizedPrompt.includes(block.slice(0, 60))));
     const text = fresh.join('\n\n').trim();
-    if (text.length >= 20 && !data.generating) {
-      if (text === lastText) {
-        stable++;
-        // 4 stejné polly = 6 s klidu: kratší ustálení zachytilo u Kimi
-        // jen začátek odpovědi během pauzy v generování.
-        if (stable >= 4) {
-          diag('relay-capture', {
-            service: svc.id,
-            waitMs: Date.now() - started,
-            blocks: fresh.length,
-            length: text.length,
-            preview: text.slice(0, 400),
-          });
-          return text;
-        }
-      } else {
-        lastText = text;
-        stable = 0;
-      }
+    if (text && text === lastText && !data.generating) {
+      stable++;
     } else {
       stable = 0;
       if (text) lastText = text;
     }
+    if (captureReady({ blocks: fresh.length, text,
+        generating: !!data.generating, stablePolls: stable,
+        sawGenerating })) {
+      diag('relay-capture', {
+        service: svc.id,
+        waitMs: Date.now() - started,
+        blocks: fresh.length,
+        length: text.length,
+        preview: text.slice(0, 400),
+      });
+      return text;
+    }
     if (!text && !data.generating && Date.now() - started > 120000) break;
   }
+  checkCancelled();
   diag('relay-capture-failed', {
     service: svc.id,
     waitMs: Date.now() - started,
@@ -2526,10 +3102,12 @@ async function runRelay(topic, targets) {
     });
     saveRelayResult(relayResultData);
     entry.result = relayResultData;
+    // Plná odpověď je jednou v entry.result; follow-up nese jen
+    // popisek tahu, ne druhou kopii textu.
     entry.followUps.push({
       at: new Date().toISOString(),
       mode: 'relay',
-      prompt: `${svc.name} · ${tpl.steps[step]}: ${answer.slice(0, 800)}`,
+      prompt: `${svc.name} · ${tpl.steps[step]}`,
     });
     entry.updatedAt = new Date().toISOString();
     saveHistory();
@@ -2549,7 +3127,12 @@ async function runRelay(topic, targets) {
         answer = await turn(author, 'fix', tpl.fix(truncate(critique)));
       }
     } else {
-      const totalTurns = Math.min(20, rounds * targets.length);
+      // Strop tahů debaty = kola × počet AI (max 10 × 9), ne
+      // tichých 20: uživatel kola nastavil, počet tahů se loguje
+      // a ukáže v závěrečném statusu.
+      const totalTurns = rounds * targets.length;
+      diag('relay-debate-turns', { totalTurns, rounds,
+        targets: targets.length });
       let prev = '';
       for (let i = 0; i < totalTurns; i++) {
         const svc = targets[i % targets.length];
@@ -2560,8 +3143,10 @@ async function runRelay(topic, targets) {
       }
     }
     diag('relay-done', { style, rounds });
-    statusEl.textContent = t('relayDone');
-    promptEl.value = '';
+    statusEl.textContent = t('relayDone') + (style === 'debate'
+      ? ` (${rounds * targets.length})` : '');
+    // Koncept v composeru mazat jen když se během běhu nezměnil.
+    if (promptEl.value.trim() === topic) promptEl.value = '';
   } catch (err) {
     if (err && err.cancelled) {
       diag('relay-cancelled', { style });
@@ -2652,12 +3237,28 @@ function buildTranscriptScript() {
     if (!els.length) {
       els = [...document.querySelectorAll('p, li, pre, h1, h2, h3, h4, blockquote, td, th')];
     }
+    // Fallback jako u capture: odstavce v div/span (Kimi) jinak
+    // transcript vidí jen nadpisy nebo nic.
+    const inlineTags = new Set(['A', 'STRONG', 'EM', 'CODE', 'SPAN', 'BR', 'B', 'I', 'SUP', 'SUB']);
+    const leaf = [...document.querySelectorAll('div, span')]
+      .filter((el) => {
+        if (el.closest('nav, aside, header, footer, button, [role="navigation"], [role="menu"], [role="complementary"]')) return false;
+        if (el.querySelector('textarea, [contenteditable], input, button')) return false;
+        if ([...el.children].some((child) => !inlineTags.has(child.tagName))) return false;
+        const r = el.getBoundingClientRect();
+        if (r.width < 180 || r.height === 0) return false;
+        return clean(el).length >= 20;
+      });
+    els = [...els, ...leaf]
+      .sort((a, b) => (a.compareDocumentPosition(b) &
+        Node.DOCUMENT_POSITION_FOLLOWING) ? -1 : 1);
     for (const el of els) {
       if (el.closest('nav, aside, header, footer, button, [role="navigation"]')) continue;
       if (el.tagName === 'LI' && el.querySelector('p')) continue;
       if (!visibleEl(el)) continue;
       const text = clean(el);
       if (!text || seen.has(text)) continue;
+      if (blocks.some((kept) => kept.includes(text) || text.includes(kept))) continue;
       seen.add(text);
       blocks.push(text);
     }
@@ -2672,7 +3273,9 @@ async function continueConversation(source, target, btn) {
   btn.textContent = '…';
   statusEl.textContent = t('continueSending', { from: source.name, to: target.name });
   try {
-    const raw = await (await ensureViewReady(source)).executeJavaScript(buildTranscriptScript());
+    const sourceView = await ensureViewReady(source);
+    const raw = await execInView(sourceView, buildTranscriptScript(),
+      15000, 'transcript');
     const data = typeof raw === 'string' ? JSON.parse(raw) : raw;
     let transcript = ((data && data.text) || '').trim();
     diag('continue-extract', {
@@ -2728,8 +3331,23 @@ async function continueConversation(source, target, btn) {
   }
 }
 
+let sendPromptRunning = false;
 async function sendPrompt() {
-  const text = promptEl.value.trim();
+  // Guard běhu: Ctrl+Enter / klik během odesílání (vč. štafety a
+  // arbitra, kde je tlačítko disabled, ale zkratka ne) nesmí
+  // spustit druhé odeslání téhož promptu.
+  if (sendPromptRunning) return;
+  sendPromptRunning = true;
+  try {
+    await sendPromptNow();
+  } finally {
+    sendPromptRunning = false;
+    sendBtn.disabled = false;
+  }
+}
+async function sendPromptNow() {
+  const submittedValue = promptEl.value;
+  const text = submittedValue.trim();
   const targets = settings.order
     .map((id) => SERVICES.find((s) => s.id === id))
     .filter((s) => s && s.ai && isEnabled(s) && sendTo[s.id]);
@@ -2789,7 +3407,11 @@ async function sendPrompt() {
 
   setTimeout(() => targets.forEach(refreshUsage), 3000);
   sendBtn.disabled = false;
-  if (outcomes.every((o) => o.ok)) promptEl.value = '';
+  // Mazat jen nezměněný koncept; co uživatel mezitím napsal, zůstává.
+  if (outcomes.every((o) => o.ok) &&
+      promptEl.value === submittedValue) {
+    promptEl.value = '';
+  }
 }
 
 sendBtn.addEventListener('click', sendPrompt);
@@ -2851,9 +3473,14 @@ function fmtReset(reset) {
 }
 
 function setUsage(id, usage) {
-  usageState[id] = usage;
+  usageState[id] = usage && usage.at ? usage
+    : { ...usage, at: Date.now() };
   if (tooltipServiceId === id && tooltipVisible) renderUsageTooltip();
 }
+// Zastaralé usage číslo se označí, po hodině skryje: starý údaj
+// bez označení vypadá jako aktuální limit.
+const USAGE_STALE_MS = 10 * 60 * 1000;
+const USAGE_HIDE_MS = 60 * 60 * 1000;
 
 // --- Bublina ---------------------------------------------------------------
 
@@ -2867,7 +3494,14 @@ function renderUsageTooltip() {
   const svc = SERVICES.find((s) => s.id === tooltipServiceId);
   if (!svc || !tooltipAnchor || !window.desktop?.usageTooltipShow) return;
   const usage = usageState[svc.id];
-  const lines = (usage && Array.isArray(usage.lines) ? usage.lines : []).map((line) => ({
+  const ageMs = usage?.at ? Date.now() - usage.at : Infinity;
+  const hideStale = ageMs > USAGE_HIDE_MS;
+  const stale = !!usage?.stale || ageMs > USAGE_STALE_MS;
+  const note = hideStale ? null
+    : stale ? [usage?.note, t('usageStale')].filter(Boolean).join(' · ')
+    : usage?.note || null;
+  const lines = (!hideStale && usage && Array.isArray(usage.lines)
+    ? usage.lines : []).map((line) => ({
     label: line.label,
     percent: line.percent,
     percentText: fmtPercent(line.percent),
@@ -2876,14 +3510,14 @@ function renderUsageTooltip() {
   const rect = tooltipAnchor.getBoundingClientRect();
   const height = 84 + (lines.length
     ? lines.reduce((sum, line) => sum + (line.resetText ? 58 : 42), 0) +
-      (usage.note ? 22 : 0)
+      (note ? 22 : 0)
     : 62);
   tooltipVisible = true;
   window.desktop.usageTooltipShow({
     name: svc.name,
     color: svc.color,
     lines,
-    note: usage?.note || null,
+    note,
     emptyText: t('usageUnknown'),
     x: rect.left - 10,
     y: rect.bottom + 2,
@@ -3112,16 +3746,25 @@ function buildUsageScript(svc) {
         /(?:využito|used)\\s*:?\\s*(\\d{1,3}(?:[.,]\\d+)?)\\s*%/i,
         /(?:usage|využití|limit|quota|kvóta)[^%]{0,80}?(\\d{1,3}(?:[.,]\\d+)?)\\s*%/i,
       ];
-      for (const re of patterns) {
-        const m = text.match(re);
-        if (!m) continue;
+      for (const pattern of patterns) {
+        const re = new RegExp(pattern.source, 'gi');
+        let m;
+        while ((m = re.exec(text)) !== null) {
         const percent = parseFloat(m[1].replace(',', '.'));
         if (!(percent >= 0 && percent <= 100)) continue;
+        // „20 % remaining / zbývá“ je zbytek, ne využití; takový
+        // nález přeskočit a hledat další, ne ho zobrazit obráceně.
+        const around = text.slice(Math.max(0, m.index - 30),
+          m.index + m[0].length + 30);
+        if (/remaining|left|zbývá|zůstává|verbleibend|restant|restante/i
+            .test(around) &&
+            !/used|využito/i.test(m[0])) continue;
         const resetMatch = text.match(/obnoví\\s+(?:se\\s+)?([^\\n]{0,42})/i) ||
           text.match(/resets?\\s+(?:at\\s+|on\\s+)?([^\\n]{0,42})/i);
         return { lines: [{ label: ${JSON.stringify(t('usageLimit'))}, percent,
           reset: resetMatch ? resetMatch[1].trim().replace(/\\.$/, '') : null }],
           note: ${JSON.stringify(t('accordingToPage'))} };
+        }
       }
     } catch (e) { /* nic */ }
     return null;
@@ -3129,6 +3772,7 @@ function buildUsageScript(svc) {
 }
 
 const usageRefreshing = new Set();
+const usageRefreshSeq = {}; // id -> pořadové číslo posledního refreshu
 async function refreshUsage(svc) {
   if (!svc.ai || !isEnabled(svc) || usageRefreshing.has(svc.id)) return;
   // Na mobilu usage dotazy jen do panelu v popředí; panely na
@@ -3139,16 +3783,25 @@ async function refreshUsage(svc) {
   if (view.isCreated && !view.isCreated()) return;
   usageRefreshing.add(svc.id);
   usageLastRefresh[svc.id] = Date.now();
+  // Souběžný/starší refresh nesmí přepsat novější výsledek ani
+  // stav po resetu panelu.
+  const seq = (usageRefreshSeq[svc.id] || 0) + 1;
+  usageRefreshSeq[svc.id] = seq;
+  const generation = paneGeneration[svc.id] || 0;
+  const current = () => usageRefreshSeq[svc.id] === seq &&
+    (paneGeneration[svc.id] || 0) === generation &&
+    views[svc.id] === view;
   try {
-    const result = await Promise.race([
-      view.executeJavaScript(buildUsageScript(svc)),
-      new Promise((resolve) => setTimeout(() => resolve(null), 15000)),
-    ]);
+    const result = await execInView(view, buildUsageScript(svc),
+      15000, 'usage').catch(() => null);
+    if (!current()) return;
     if (result && Array.isArray(result.lines) && result.lines.length) {
-      setUsage(svc.id, result);
+      setUsage(svc.id, { ...result, at: Date.now(), stale: false });
+    } else if (usageState[svc.id]?.lines?.length) {
+      // Selhání refreshu: staré číslo označit jako zastaralé,
+      // ne ho dál ukazovat jako aktuální.
+      setUsage(svc.id, { ...usageState[svc.id], stale: true });
     }
-  } catch {
-    // Panel ještě není načtený nebo služba endpoint změnila; bublinu necháme být.
   } finally {
     usageRefreshing.delete(svc.id);
   }
@@ -3298,7 +3951,7 @@ setInterval(async () => {
   if (Date.now() - lastMuseLoadAt < 5 * 60 * 1000) return;
   if (document.activeElement === view) return;
   try {
-    const raw = await view.executeJavaScript(`(() => {
+    const raw = await execInView(view, `(() => {
       const inputs = [...document.querySelectorAll(
         'textarea, [contenteditable], div[role="textbox"]')];
       const draft = inputs.some((el) => {
@@ -3314,7 +3967,7 @@ setInterval(async () => {
           return /stop|zastavit|přerušit/.test(label);
         });
       return JSON.stringify({ draft, generating });
-    })()`);
+    })()`, 8000, 'muse-idle-check');
     const state = typeof raw === 'string' ? JSON.parse(raw) : raw;
     if (state.draft || state.generating) return;
   } catch {
@@ -3332,12 +3985,6 @@ setInterval(async () => {
 // čeká na přihlášení (modrá) / chyba (červená). U hotového panelu je
 // vidět čas poslední odpovědi. Stav se zjišťuje dotazem do panelu
 // každé 2,5 s (tlačítko Stop, přihlašovací pole/tlačítko, chybový text).
-const panelState = {}; // id -> { state, generatingSince, lastMs }
-function formatMs(ms) {
-  if (!ms && ms !== 0) return '';
-  return ms < 60000 ? `${Math.round(ms / 1000)} s`
-    : `${Math.floor(ms / 60000)}:${String(Math.round((ms % 60000) / 1000)).padStart(2, '0')}`;
-}
 function setPanelState(svc, state) {
   const entry = panelState[svc.id] || (panelState[svc.id] = { state: 'idle' });
   if (state === 'generating' && entry.state !== 'generating') {
@@ -3385,15 +4032,47 @@ function buildStatusScript() {
   return `(() => {
     const visible = (el) => {
       const r = el.getBoundingClientRect();
-      return r.width > 0 && r.height > 0;
+      if (r.width <= 0 || r.height <= 0) return false;
+      const style = getComputedStyle(el);
+      return style.visibility !== 'hidden' &&
+        style.display !== 'none' && style.opacity !== '0';
     };
     const buttons = [...document.querySelectorAll('button, [role="button"], a')]
       .filter(visible);
     const labelOf = (b) => ((b.getAttribute('aria-label') || '') + ' ' +
       (b.title || '') + ' ' + (b.textContent || '') + ' ' +
       (typeof b.className === 'string' ? b.className : '')).toLowerCase();
-    const generating = buttons.some((b) =>
-      /stop|zastavit|přerušit|arrêter|detener|parar|остановить/.test(labelOf(b)));
+    // Composer: skutečné vstupní pole chatu, ne search box
+    // (textarea s placeholderem Search composer není).
+    const composerEl = [...document.querySelectorAll(
+      'textarea, [contenteditable="true"], [contenteditable=""]')]
+      .filter((el) => {
+        const r = el.getBoundingClientRect();
+        const hint = ((el.getAttribute('placeholder') || '') + ' ' +
+          (el.getAttribute('aria-label') || '') + ' ' +
+          (el.getAttribute('data-placeholder') || '')).toLowerCase();
+        return r.width > 80 && r.height > 18 && visible(el) &&
+          !el.disabled && !el.readOnly && el.type !== 'search' &&
+          el.getAttribute('role') !== 'searchbox' &&
+          !/search|hledat|e-?mail|password|heslo/.test(hint);
+      })
+      .sort((a, b) => b.getBoundingClientRect().width -
+        a.getBoundingClientRect().width)[0];
+    const composer = !!composerEl;
+    // Generování: viditelné Stop jen u composeru; cizí Stop
+    // jinde na stránce stav panelu neurčuje.
+    const composerRect = composerEl
+      ? composerEl.getBoundingClientRect() : null;
+    const generating = !!composerRect && buttons.some((b) => {
+      const r = b.getBoundingClientRect();
+      const near = r.left < composerRect.right + 120 &&
+        r.right > composerRect.left - 120 &&
+        r.top < composerRect.bottom + 160 &&
+        r.bottom > composerRect.top - 160;
+      return near &&
+        /^(stop|zastavit|přerušit|arrêter|detener|parar|остановить)\\b/
+          .test(labelOf(b).trim());
+    });
     const password = [...document.querySelectorAll('input[type="password"]')]
       .some(visible);
     const emailForm = [...document.querySelectorAll(
@@ -3402,18 +4081,24 @@ function buildStatusScript() {
     const loginButton = buttons.some((b) =>
       /^(sign in|log in|login|přihlásit|přihlášení|anmelden|se connecter|iniciar sesión)/.test(
         labelOf(b).trim()));
-    const loginUrl = /login|signin|sign-in|auth/.test(location.pathname);
-    const bodyText = document.body
-      ? document.body.innerText.slice(0, 4000) : '';
+    // Segment cesty, ne podřetězec: /login-help login není.
+    const loginUrl = /(^|\\/)(login|signin|sign-in|auth|oauth)(\\/|$)/i
+      .test(location.pathname);
+    // Omezený text stránky: celé document.body.innerText každých
+    // 2,5 s do každého panelu nutí layout celé stránky. Magic
+    // link / download / chyba bývají v nadpisech, tlačítkách a
+    // alertech; stačí omezený vzorek.
+    const bodyText = [
+      document.title || '',
+      ...[...document.querySelectorAll(
+        'h1, h2, h3, button, a, [role="alert"], p')]
+        .slice(0, 200)
+        .map((el) => (el.textContent || '').slice(0, 200)),
+    ].join('\\n').slice(0, 8000);
     const magicLink = /check your email|we sent (you )?a link|sent a link to|zkontrolujte (svůj )?e-?mail|poslali jsme (vám )?odkaz|ověřte (svůj )?e-?mail/i
       .test(bodyText);
-    const composer = [...document.querySelectorAll(
-      'textarea, [contenteditable="true"], [contenteditable=""]')]
-      .some(visible);
     // Účet/avatar: aria popisky účtu/profilu, avatar obrázky,
-    // GitHub meta user-login. Odhlášení bývá schované v menu,
-    // takže se hledá i mezi neviditelnými tlačítky – odhlášená
-    // stránka „Sign out“ v DOM nemá.
+    // GitHub meta user-login.
     const accountEls = [...document.querySelectorAll(
       '[aria-label*="account" i], [aria-label*="profile" i], ' +
       '[aria-label*="user menu" i], [aria-label*="účet" i], ' +
@@ -3423,10 +4108,14 @@ function buildStatusScript() {
     const ghUser = document.querySelector('meta[name="user-login"]');
     const account = accountEls.length > 0 ||
       !!(ghUser && ghUser.getAttribute('content'));
+    // Jen viditelné odhlášení: skryté „Sign out“ v zavřeném menu
+    // přihlášení nedokazuje (může být v DOM i odhlášenému).
     const signOut = [...document.querySelectorAll(
-      'button, [role="button"], a, [role="menuitem"]')].some((b) =>
-      /^(sign out|log out|logout|odhlásit|odhlášení|abmelden|se déconnecter|cerrar sesión)/.test(
-        labelOf(b).trim()));
+      'button, [role="button"], a, [role="menuitem"]')]
+      .filter(visible)
+      .some((b) =>
+        /^(sign out|log out|logout|odhlásit|odhlášení|abmelden|se déconnecter|cerrar sesión)/.test(
+          labelOf(b).trim()));
     const errorText = /something went wrong|an error occurred|něco se pokazilo|došlo k chybě/i
       .test(bodyText);
     // Marketingová landing stránka místo chatu (Copilot na mobilu:
@@ -3442,12 +4131,32 @@ function buildStatusScript() {
   })()`;
 }
 const statusPollLastAt = {};
+const statusPollInFlight = new Set();
+const statusPollSeq = {}; // id -> pořadí posledního spuštěného pollu
+const statusPollPendingForce = {}; // id -> force čekajícího rerunu
 async function pollPanelStatus(svc, forceSignIn = false) {
   if (!isEnabled(svc) || !views[svc.id]) return;
   if (views[svc.id].isCreated && !views[svc.id].isCreated()) return;
+  if (statusPollInFlight.has(svc.id)) {
+    // Běžící poll se nepřekrývá; požadavek se nezahodí, ale
+    // doběhne jako rerun (force se nesmí ztratit v debounce).
+    statusPollPendingForce[svc.id] =
+      !!statusPollPendingForce[svc.id] || !!forceSignIn;
+    return;
+  }
+  statusPollInFlight.add(svc.id);
   statusPollLastAt[svc.id] = Date.now();
+  const view = views[svc.id];
+  const seq = (statusPollSeq[svc.id] || 0) + 1;
+  statusPollSeq[svc.id] = seq;
+  const generation = paneGeneration[svc.id] || 0;
   try {
-    const raw = await views[svc.id].executeJavaScript(buildStatusScript());
+    const raw = await execInView(view, buildStatusScript(), 8000,
+      'status');
+    // Výsledek mimo pořadí / po resetu panelu nepřepíše novější stav.
+    if (statusPollSeq[svc.id] !== seq ||
+        (paneGeneration[svc.id] || 0) !== generation ||
+        views[svc.id] !== view) return;
     const data = typeof raw === 'string' ? JSON.parse(raw) : raw;
     const auth = window.PolyMindAuth.classifyAuth(svc.id, data);
     setAuthState(svc, auth.state, auth.reason);
@@ -3520,24 +4229,41 @@ async function pollPanelStatus(svc, forceSignIn = false) {
     else if (entry && ['login', 'error'].includes(entry.state)) {
       setPanelState(svc, 'idle');
     }
-  } catch { /* panel se načítá */ }
+  } catch { /* panel se načítá / status timeout */ } finally {
+    statusPollInFlight.delete(svc.id);
+    if (svc.id in statusPollPendingForce) {
+      const pendingForce = statusPollPendingForce[svc.id];
+      delete statusPollPendingForce[svc.id];
+      scheduleStatusPoll(svc, pendingForce);
+    }
+  }
 }
 // Okamžitá re-evaluace po navigaci (debounce, stránka se musí
 // nejdřív vykreslit), jinak pravidelný poll níže.
 function scheduleStatusPoll(svc, forceSignIn = false) {
+  // Debounce nesmí přepsat force=true pozdějším force=false.
+  statusPollScheduledForce[svc.id] =
+    !!statusPollScheduledForce[svc.id] || !!forceSignIn;
   clearTimeout(statusPollTimers[svc.id]);
-  statusPollTimers[svc.id] = setTimeout(
-    () => pollPanelStatus(svc, forceSignIn), 900);
+  statusPollTimers[svc.id] = setTimeout(() => {
+    const force = !!statusPollScheduledForce[svc.id];
+    delete statusPollScheduledForce[svc.id];
+    pollPanelStatus(svc, force);
+  }, 900);
 }
 setInterval(() => {
   for (const svc of SERVICES) {
-    // Na mobilu status skript (těžký DOM scan) do panelů na
-    // pozadí jen jednou za 15 s: načítání front panelu nemá
-    // soutěžit s pollingem ostatních. Panel v popředí a panely,
+    // Status skript do panelů na pozadí jen jednou za 15 s
+    // (mobil i desktop): načítání panelu v popředí nemá
+    // soutěžit s pollingem ostatních. Viditelné panely a panely,
     // které právě generují (stavová tečka + all-done), dál 2,5 s.
     // Jednorázový poll po navigaci (scheduleStatusPoll) běží vždy,
     // takže přihlášení/signin redirect se nezpozdí.
-    if (IS_MOBILE && svc.id !== mobileActiveId &&
+    const inFront = IS_MOBILE
+      ? svc.id === mobileActiveId
+      : isShown(svc) && panes[svc.id] &&
+        !panes[svc.id].classList.contains('hidden');
+    if (!inFront &&
         panelState[svc.id]?.state !== 'generating' &&
         Date.now() - (statusPollLastAt[svc.id] || 0) < 15000) {
       continue;
@@ -3660,8 +4386,7 @@ async function runArbiter(task, targets) {
         answers.push(result.value);
         entry.followUps.push({
           at: new Date().toISOString(), mode: 'arbiter',
-          prompt: `${result.value.svc.name} · ${formatMs(result.value.ms)}: ` +
-            result.value.answer.slice(0, 800),
+          prompt: `${result.value.svc.name} · ${formatMs(result.value.ms)}`,
         });
       }
     }
@@ -3676,8 +4401,7 @@ async function runArbiter(task, targets) {
       answers.map((a) => ({ svc: a.svc, answer: truncate(a.answer) }))));
     entry.followUps.push({
       at: new Date().toISOString(), mode: 'arbiter',
-      prompt: `${arbiter.name} · ${t('modeArbiter')} · ${formatMs(verdict.ms)}: ` +
-        verdict.answer.slice(0, 800),
+      prompt: `${arbiter.name} · ${t('modeArbiter')} · ${formatMs(verdict.ms)}`,
     });
     entry.updatedAt = new Date().toISOString();
     saveHistory();
@@ -3701,7 +4425,7 @@ async function runArbiter(task, targets) {
       verdictMs: verdict.ms,
     });
     statusEl.textContent = t('arbiterDone', { name: arbiter.name });
-    promptEl.value = '';
+    if (promptEl.value.trim() === task) promptEl.value = '';
     window.desktop?.notify?.(t('notifyAllDoneTitle'),
       t('arbiterDone', { name: arbiter.name }));
   } catch (err) {
@@ -3732,13 +4456,14 @@ async function runArbiter(task, targets) {
 // stránku: zadaný prompt, tabulka odpovědí a shrnutí arbitra.
 let arbiterResult = null;
 try {
-  arbiterResult = JSON.parse(localStorage.getItem('arbiterResult') || 'null');
+  // Plné odpovědi se ukládají jednou, v položce historie
+  // (entry.result); samostatný klíč je jen legacy záloha.
+  arbiterResult = sendHistory.find((entry) =>
+    entry.mode === 'arbiter' && entry.result)?.result ||
+    JSON.parse(localStorage.getItem('arbiterResult') || 'null');
 } catch { arbiterResult = null; }
 function saveArbiterResult(result) {
   arbiterResult = result;
-  try {
-    localStorage.setItem('arbiterResult', JSON.stringify(result));
-  } catch { /* příliš velké odpovědi, zůstane jen v paměti */ }
 }
 const escapeHtml = (text) => String(text || '')
   .replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
@@ -3820,13 +4545,12 @@ document.getElementById('arbiter-backdrop')
 // zastavení nebo chybě uprostřed.
 let relayResult = null;
 try {
-  relayResult = JSON.parse(localStorage.getItem('relayResult') || 'null');
+  relayResult = sendHistory.find((entry) =>
+    entry.mode === 'relay' && entry.result)?.result ||
+    JSON.parse(localStorage.getItem('relayResult') || 'null');
 } catch { relayResult = null; }
 function saveRelayResult(result) {
   relayResult = result;
-  try {
-    localStorage.setItem('relayResult', JSON.stringify(result));
-  } catch { /* příliš velké odpovědi, zůstane jen v paměti */ }
 }
 function showRelayResults() {
   const backdrop = document.getElementById('arbiter-backdrop');

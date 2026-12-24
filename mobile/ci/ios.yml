@@ -1,9 +1,14 @@
 # PolyMind pro iOS: nepodepsaná IPA jako artifact běhu a příloha releasu.
-# Nepodepsanou IPA nejde nainstalovat přímo; instaluje se přes
-# AltStore/SideStore (podepíše ji tvým Apple ID na 7 dní), nebo
-# po přidání Apple Developer certifikátu jako secretu.
+# POZOR: iOS build v CI zatím selhává (naposledy ověřeno u 1.5.18),
+# takže žádná IPA v release zatím není a iOS verze nejde nainstalovat.
+# Workflow tu zůstává, aby šlo selhání opravit; dokud build neprojde,
+# job upload-release se vůbec nespustí. Až IPA vznikne, bude
+# nepodepsaná: instaluje se přes AltStore/SideStore (podepíše ji
+# tvým Apple ID na 7 dní), nebo po přidání Apple Developer
+# certifikátu jako secretu.
 # Tenhle soubor patří do .github/workflows/ios.yml
-# (kopie v mobile/ci/ je zdroj, ze kterého se tam vkládá).
+# (kopie v mobile/ci/ je zdroj, ze kterého se tam vkládá ručně —
+# Muse GitHub App nemá oprávnění workflows).
 name: iOS
 
 on:
@@ -11,8 +16,10 @@ on:
     branches: [main]
   workflow_dispatch:
 
+# Výchozí oprávnění jen pro čtení; contents: write má výhradně
+# job, který přikládá IPA k releasu.
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: ios-${{ github.ref }}
@@ -21,6 +28,11 @@ concurrency:
 jobs:
   build:
     runs-on: macos-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -28,15 +40,45 @@ jobs:
           node-version: 26
           cache: npm
           cache-dependency-path: mobile/package-lock.json
+      - name: Zjistit verzi
+        id: version
+        run: |
+          version=$(node -p "require('./package.json').version")
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Verze: $version"
+      # Kořenové testy (i18n parita, diagnostický souhrn, send queue,
+      # mobilní adapter) běží jen na vestavěných modulech Node,
+      # instalaci závislostí nepotřebují.
+      - name: Testy (kořen repozitáře)
+        run: npm test
       - name: Nainstalovat závislosti mobilní aplikace
         working-directory: mobile
         run: npm ci
-      - name: Test mobilního adapteru
-        working-directory: mobile
-        run: npm test
       - name: Připravit iOS projekt
         working-directory: mobile
         run: npm run prepare:ios
+      # Stejný vzorec jako Android versionCode (patch může přes 99
+      # bez kolize s dalším minor); prepare-native zatím píše starý.
+      - name: Srovnat CURRENT_PROJECT_VERSION se vzorcem versionCode
+        run: |
+          node <<'NODE'
+          const fs = require('fs');
+          const file = 'mobile/ios/App/App.xcodeproj/project.pbxproj';
+          const version = require('./package.json').version;
+          const [major, minor, patch] = version.split('.').map(Number);
+          if (![major, minor, patch].every(Number.isInteger) || minor >= 100 || patch >= 1000) {
+            throw new Error(`Verze ${version} nejde převést na build number (minor < 100, patch < 1000)`);
+          }
+          const buildNumber = major * 100000 + minor * 1000 + patch;
+          let text = fs.readFileSync(file, 'utf8');
+          if (!/CURRENT_PROJECT_VERSION = \d+;/.test(text)) {
+            throw new Error('V project.pbxproj chybí CURRENT_PROJECT_VERSION');
+          }
+          text = text.replace(/CURRENT_PROJECT_VERSION = \d+;/g,
+            `CURRENT_PROJECT_VERSION = ${buildNumber};`);
+          fs.writeFileSync(file, text);
+          console.log(`CURRENT_PROJECT_VERSION = ${buildNumber}`);
+          NODE
       - name: Sestavit aplikaci (bez podpisu)
         working-directory: mobile/ios/App
         run: |
@@ -49,34 +91,66 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             build
       - name: Zabalit IPA
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
-          version=$(node -p "require('./package.json').version")
           app=$(find "$RUNNER_TEMP/DerivedData/Build/Products" \
             -name "App.app" -maxdepth 2 | head -1)
+          if [ -z "$app" ]; then
+            echo "::error::App.app se nenašla v DerivedData — build zřejmě nic nevyprodukoval."
+            exit 1
+          fi
           echo "Aplikace: $app"
           mkdir -p "$RUNNER_TEMP/Payload"
           cp -R "$app" "$RUNNER_TEMP/Payload/"
           (cd "$RUNNER_TEMP" && zip -qr \
-            "$GITHUB_WORKSPACE/PolyMind-$version-ios-unsigned.ipa" Payload)
+            "$GITHUB_WORKSPACE/PolyMind-$VERSION-ios-unsigned.ipa" Payload)
       - uses: actions/upload-artifact@v4
         with:
           name: PolyMind-ios
           path: PolyMind-*-ios-unsigned.ipa
           if-no-files-found: error
+          retention-days: 30
 
-      # APK/IPA patří i do GitHub Release vedle desktop instalátorů.
-      # Release zakládá desktop build, který může doběhnout později,
-      # proto se na něj čeká (max ~25 minut); artifact výše je
-      # uložený v každém případě.
+  # IPA patří i do GitHub Release vedle desktop instalátorů. Release
+  # zakládá desktop build, který může doběhnout později, proto se na
+  # něj čeká (max ~25 minut); artifact výše je uložený v každém
+  # případě. Když release dané verze už existuje, ale ukazuje na jiný
+  # commit (push bez bumpu verze), IPA se do něj NEPŘIKLÁDÁ — jinak by
+  # se v jednom releasu smíchaly buildy z různých commitů.
+  upload-release:
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: PolyMind-ios
       - name: Přiložit IPA k releasu
-        if: github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.build.outputs.version }}
         run: |
-          version=$(node -p "require('./package.json').version")
           for i in $(seq 1 50); do
-            if gh release view "v$version" >/dev/null 2>&1; then break; fi
-            echo "Release v$version ještě neexistuje, čekám na desktop build…"
+            if gh release view "v$VERSION" >/dev/null 2>&1; then break; fi
+            echo "Release v$VERSION ještě neexistuje, čekám na desktop build…"
             sleep 30
           done
-          gh release upload "v$version" "PolyMind-$version-ios-unsigned.ipa" --clobber
+          if ! gh release view "v$VERSION" >/dev/null 2>&1; then
+            echo "::error::Release v$VERSION nevznikl ani po ~25 minutách. IPA je uložená jako artifact běhu; zkontroluj desktop workflow (a jestli byla bumpnutá verze)."
+            exit 1
+          fi
+          tag_sha=$(gh api "repos/$GH_REPO/git/ref/tags/v$VERSION" --jq '.object.sha')
+          tag_type=$(gh api "repos/$GH_REPO/git/ref/tags/v$VERSION" --jq '.object.type')
+          if [ "$tag_type" = "tag" ]; then
+            tag_sha=$(gh api "repos/$GH_REPO/git/tags/$tag_sha" --jq '.object.sha')
+          fi
+          if [ "$tag_sha" != "$GITHUB_SHA" ]; then
+            echo "::error::Release v$VERSION ukazuje na commit $tag_sha, ale tenhle běh je $GITHUB_SHA. Verze nebyla bumpnutá — IPA se do cizího releasu nepřikládá. Bumpni verzi v package.json a pushni znovu."
+            exit 1
+          fi
+          gh release upload "v$VERSION" "PolyMind-$VERSION-ios-unsigned.ipa" --clobber

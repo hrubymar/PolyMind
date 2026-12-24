@@ -1,6 +1,17 @@
-# PolyMind pro Android: debug APK jako artifact běhu a příloha releasu.
+# PolyMind pro Android: podepsaný RELEASE APK jako artifact běhu
+# a příloha GitHub Release.
 # Tenhle soubor patří do .github/workflows/android.yml
-# (kopie v mobile/ci/ je zdroj, ze kterého se tam vkládá).
+# (kopie v mobile/ci/ je zdroj, ze kterého se tam vkládá ručně —
+# Muse GitHub App nemá oprávnění workflows).
+#
+# Podpis: release build se podepisuje stabilním keystorem ze secretů
+# POLYMIND_ANDROID_KEYSTORE_BASE64 / _PASSWORD / _KEY_ALIAS /
+# _KEY_PASSWORD. Všechny čtyři jsou povinné — když kterýkoli chybí,
+# build spadne s jasnou hláškou místo tichého debug APK s pokaždé
+# jiným podpisem (takový nejde instalovat přes předchozí verzi).
+# Hesla se do generovaného build.gradle nepíšou; gradle je čte
+# z proměnných prostředí (System.getenv), takže v nich může být
+# i znak $ a nikde neleží v plaintextu.
 name: Android
 
 on:
@@ -8,8 +19,10 @@ on:
     branches: [main]
   workflow_dispatch:
 
+# Výchozí oprávnění jen pro čtení; contents: write má výhradně
+# job, který přikládá APK k releasu.
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: android-${{ github.ref }}
@@ -18,6 +31,11 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -29,58 +47,167 @@ jobs:
         with:
           distribution: temurin
           java-version: 21
+      - name: Zjistit verzi
+        id: version
+        run: |
+          version=$(node -p "require('./package.json').version")
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Verze: $version"
+      # Kořenové testy (i18n parita, diagnostický souhrn, send queue,
+      # mobilní adapter) běží jen na vestavěných modulech Node,
+      # instalaci závislostí nepotřebují.
+      - name: Testy (kořen repozitáře)
+        run: npm test
       - name: Nainstalovat závislosti mobilní aplikace
         working-directory: mobile
         run: npm ci
-      - name: Test mobilního adapteru
-        working-directory: mobile
-        run: npm test
-      # Volitelný stabilní podpis: když jsou nastavené secrety
-      # POLYMIND_ANDROID_KEYSTORE_BASE64, _PASSWORD, _KEY_ALIAS a
-      # _KEY_PASSWORD, APK se podepíše pokaždé stejným klíčem a půjde
-      # instalovat přes předchozí verzi bez ztráty přihlášení.
-      - name: Připravit stabilní keystore (volitelné)
+      # Brána na všechny čtyři signing secrety. Hodnoty se nikam
+      # nevypisují, jen názvy chybějících.
+      - name: Ověřit signing secrety a připravit keystore
         env:
           KEYSTORE_BASE64: ${{ secrets.POLYMIND_ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.POLYMIND_ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.POLYMIND_ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.POLYMIND_ANDROID_KEY_PASSWORD }}
         run: |
-          if [ -n "$KEYSTORE_BASE64" ]; then
-            echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/polymind.keystore"
-            echo "POLYMIND_ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/polymind.keystore" >> "$GITHUB_ENV"
+          missing=""
+          [ -n "$KEYSTORE_BASE64" ] || missing="$missing POLYMIND_ANDROID_KEYSTORE_BASE64"
+          [ -n "$KEYSTORE_PASSWORD" ] || missing="$missing POLYMIND_ANDROID_KEYSTORE_PASSWORD"
+          [ -n "$KEY_ALIAS" ] || missing="$missing POLYMIND_ANDROID_KEY_ALIAS"
+          [ -n "$KEY_PASSWORD" ] || missing="$missing POLYMIND_ANDROID_KEY_PASSWORD"
+          if [ -n "$missing" ]; then
+            echo "::error::Chybí signing secrety:$missing"
+            echo "Release APK se bez stabilního podpisu nestaví (debug podpis by pokaždé změnil signaturu a aktualizace by nešly instalovat přes předchozí verzi)."
+            exit 1
           fi
+          printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/polymind.keystore"
+          chmod 600 "$RUNNER_TEMP/polymind.keystore"
+      # prepare:android záměrně běží BEZ keystore proměnných, aby do
+      # build.gradle nezapsal hesla v plaintextu (jeho debug podpis).
+      # Release podpis přidává až další krok, přes System.getenv.
       - name: Připravit Android projekt
         working-directory: mobile
+        run: npm run prepare:android
+      - name: Release podpis, debuggable false a versionCode
+        run: |
+          node <<'NODE'
+          const fs = require('fs');
+          const file = 'mobile/android/app/build.gradle';
+          let text = fs.readFileSync(file, 'utf8');
+          const version = require('./package.json').version;
+          const [major, minor, patch] = version.split('.').map(Number);
+          if (![major, minor, patch].every(Number.isInteger) || minor >= 100 || patch >= 1000) {
+            throw new Error(`Verze ${version} nejde převést na versionCode (minor < 100, patch < 1000)`);
+          }
+          // Nový vzorec: patch může jít přes 99 bez kolize s dalším
+          // minor (1.5.100 != 1.6.0). Pro 1.5.19 dává 105019, tedy
+          // víc než starý vzorec pro 1.5.18 (10518), takže aktualizace
+          // přes nainstalovanou verzi projde.
+          const versionCode = major * 100000 + minor * 1000 + patch;
+          if (!/versionCode \d+/.test(text)) throw new Error('V build.gradle chybí versionCode');
+          text = text.replace(/versionCode \d+/, `versionCode ${versionCode}`);
+          // Release signing config čte cestu i hesla z prostředí.
+          if (!/signingConfigs\s*\{\s*release\s*\{/.test(text)) {
+            if (!text.includes('    buildTypes {')) throw new Error('V build.gradle chybí buildTypes');
+            text = text.replace('    buildTypes {', [
+              '    signingConfigs {',
+              '        release {',
+              '            storeFile file(System.getenv("POLYMIND_ANDROID_KEYSTORE_PATH"))',
+              '            storePassword System.getenv("POLYMIND_ANDROID_KEYSTORE_PASSWORD")',
+              '            keyAlias System.getenv("POLYMIND_ANDROID_KEY_ALIAS")',
+              '            keyPassword System.getenv("POLYMIND_ANDROID_KEY_PASSWORD")',
+              '        }',
+              '    }',
+              '    buildTypes {',
+            ].join('\n'));
+          }
+          // Release buildType: podepsat release klíčem, nikdy debuggable.
+          // Hledá se až za buildTypes {, jinak by regex trefil
+          // signingConfigs.release, který má stejné odsazení.
+          const buildTypesAt = text.indexOf('    buildTypes {');
+          if (buildTypesAt < 0) throw new Error('V build.gradle chybí buildTypes');
+          const head = text.slice(0, buildTypesAt);
+          let tail = text.slice(buildTypesAt);
+          const releaseBlock = /(        release \{\n)([\s\S]*?)(\n        \})/;
+          const match = tail.match(releaseBlock);
+          if (!match) throw new Error('V build.gradle chybí buildTypes.release');
+          let body = match[2];
+          if (!body.includes('signingConfig')) {
+            body += '\n            signingConfig signingConfigs.release';
+          }
+          if (!/debuggable\s+false/.test(body)) {
+            body = body.replace(/debuggable\s+true/, 'debuggable false');
+            if (!/debuggable\s+false/.test(body)) body += '\n            debuggable false';
+          }
+          tail = tail.replace(releaseBlock, `$1${body}$3`);
+          text = head + tail;
+          fs.writeFileSync(file, text);
+          console.log(`build.gradle: versionCode ${versionCode}, release podpis z prostředí, debuggable false`);
+          NODE
+      - name: Sestavit release APK
+        working-directory: mobile/android
         env:
+          POLYMIND_ANDROID_KEYSTORE_PATH: ${{ runner.temp }}/polymind.keystore
           POLYMIND_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.POLYMIND_ANDROID_KEYSTORE_PASSWORD }}
           POLYMIND_ANDROID_KEY_ALIAS: ${{ secrets.POLYMIND_ANDROID_KEY_ALIAS }}
           POLYMIND_ANDROID_KEY_PASSWORD: ${{ secrets.POLYMIND_ANDROID_KEY_PASSWORD }}
-        run: npm run prepare:android
-      - name: Sestavit APK
-        working-directory: mobile/android
-        run: ./gradlew assembleDebug
-      - name: Pojmenovat APK podle verze
+        run: ./gradlew assembleRelease
+      - name: Ověřit podpis a pojmenovat APK podle verze
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
-          version=$(node -p "require('./package.json').version")
-          cp mobile/android/app/build/outputs/apk/debug/app-debug.apk \
-            "PolyMind-$version-android.apk"
+          apk=mobile/android/app/build/outputs/apk/release/app-release.apk
+          test -f "$apk"
+          sdk="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          apksigner=$(ls "$sdk"/build-tools/*/apksigner | sort -V | tail -1)
+          "$apksigner" verify --print-certs "$apk"
+          cp "$apk" "PolyMind-$VERSION-android.apk"
       - uses: actions/upload-artifact@v4
         with:
           name: PolyMind-android
           path: PolyMind-*-android.apk
           if-no-files-found: error
+          retention-days: 30
 
-      # APK/IPA patří i do GitHub Release vedle desktop instalátorů.
-      # Release zakládá desktop build, který může doběhnout později,
-      # proto se na něj čeká (max ~25 minut); artifact výše je
-      # uložený v každém případě.
+  # APK patří i do GitHub Release vedle desktop instalátorů. Release
+  # zakládá desktop build, který může doběhnout později, proto se na
+  # něj čeká (max ~25 minut); artifact výše je uložený v každém
+  # případě. Když release dané verze už existuje, ale ukazuje na jiný
+  # commit (push bez bumpu verze), APK se do něj NEPŘIKLÁDÁ — jinak by
+  # se v jednom releasu smíchaly buildy z různých commitů.
+  upload-release:
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: PolyMind-android
       - name: Přiložit APK k releasu
-        if: github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.build.outputs.version }}
         run: |
-          version=$(node -p "require('./package.json').version")
           for i in $(seq 1 50); do
-            if gh release view "v$version" >/dev/null 2>&1; then break; fi
-            echo "Release v$version ještě neexistuje, čekám na desktop build…"
+            if gh release view "v$VERSION" >/dev/null 2>&1; then break; fi
+            echo "Release v$VERSION ještě neexistuje, čekám na desktop build…"
             sleep 30
           done
-          gh release upload "v$version" "PolyMind-$version-android.apk" --clobber
+          if ! gh release view "v$VERSION" >/dev/null 2>&1; then
+            echo "::error::Release v$VERSION nevznikl ani po ~25 minutách. APK je uložené jako artifact běhu; zkontroluj desktop workflow (a jestli byla bumpnutá verze)."
+            exit 1
+          fi
+          tag_sha=$(gh api "repos/$GH_REPO/git/ref/tags/v$VERSION" --jq '.object.sha')
+          tag_type=$(gh api "repos/$GH_REPO/git/ref/tags/v$VERSION" --jq '.object.type')
+          if [ "$tag_type" = "tag" ]; then
+            tag_sha=$(gh api "repos/$GH_REPO/git/tags/$tag_sha" --jq '.object.sha')
+          fi
+          if [ "$tag_sha" != "$GITHUB_SHA" ]; then
+            echo "::error::Release v$VERSION ukazuje na commit $tag_sha, ale tenhle běh je $GITHUB_SHA. Verze nebyla bumpnutá — APK se do cizího releasu nepřikládá. Bumpni verzi v package.json a pushni znovu."
+            exit 1
+          fi
+          gh release upload "v$VERSION" "PolyMind-$VERSION-android.apk" --clobber

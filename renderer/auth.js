@@ -58,8 +58,10 @@
       return { state: 'unknown', reason: 'account+login-button' };
     }
 
-    // Jistě přihlášený: avatar/účet/odhlášení v menu, nebo
-    // composer u služby, která bez účtu nefunguje.
+    // Jistě přihlášený: avatar/účet, viditelné odhlášení
+    // (skryté „Sign out“ v zavřeném menu signál není – renderer
+    // posílá jen viditelné), nebo composer u služby, která bez
+    // účtu nefunguje.
     if (s.signOut) return { state: 'in', reason: 'sign-out' };
     if (s.account) return { state: 'in', reason: 'account' };
     if ((s.composer || s.generating) && !GUEST_OK.has(serviceId)) {
@@ -76,17 +78,44 @@
   // se nemá obnovovat ani pamatovat – panel má jít rovnou na
   // přihlašovací vstup. Hosty navíc deklaruje služba
   // (signInRedirectHosts), cesta musí být landing, ne chat/login.
+  // www.copilot.com je tentýž host jako copilot.com (marketing
+  // v kořeni); porovnávání hostů proto www. předponu ignoruje.
+  function normalizeHost(hostname) {
+    return String(hostname || '').toLowerCase().replace(/^www\./, '');
+  }
+  function serviceHosts(service) {
+    const hosts = new Set();
+    for (const raw of [service.signInUrl, service.home]) {
+      try { hosts.add(normalizeHost(new URL(raw).hostname)); }
+      catch { /* neplatná deklarace služby */ }
+    }
+    for (const host of service.signInRedirectHosts || []) {
+      hosts.add(normalizeHost(host));
+    }
+    return hosts;
+  }
+  // Přihlašovací cesta = celý segment (/login, /auth/callback),
+  // ne podřetězec: /login-help je nápověda, ne login stránka.
+  function isLoginPath(pathname) {
+    return /(^|\/)(login|signin|sign-in|auth|oauth)(\/|$)/i
+      .test(pathname || '');
+  }
+  // Známá chat cesta služby; bez composeru (načítání, odhlášený
+  // deep link) se z ní na login násilně nepřesměrovává.
+  function isChatPath(pathname) {
+    return /(^|\/)(chats?|conversation|thread)(\/|$)/i
+      .test(pathname || '');
+  }
+
   function isMarketingUrl(service, url) {
     if (!service || !service.signInUrl) return false;
     try {
       const current = new URL(url || '');
-      const signIn = new URL(service.signInUrl);
-      const home = new URL(service.home || service.signInUrl);
-      const hosts = new Set([signIn.hostname, home.hostname,
-        ...(service.signInRedirectHosts || [])]);
-      if (!hosts.has(current.hostname)) return false;
+      if (!serviceHosts(service).has(normalizeHost(current.hostname))) {
+        return false;
+      }
       const path = current.pathname.toLowerCase();
-      if (/login|signin|sign-in|auth|oauth|chats?\//.test(path)) {
+      if (isLoginPath(path) || isChatPath(path)) {
         return false;
       }
       return path === '/' || path === '' ||
@@ -141,9 +170,11 @@
     } catch { return no('bad-url'); }
     const signIn = new URL(service.signInUrl);
     // Už jsme na přihlášení (login stránka / OAuth) – znovu ne.
-    if ((current.hostname === signIn.hostname &&
+    // /login-help login není (segment, ne podřetězec).
+    if ((normalizeHost(current.hostname) ===
+          normalizeHost(signIn.hostname) &&
          current.pathname === signIn.pathname) ||
-        /login|signin|sign-in|oauth/.test(current.pathname) ||
+        isLoginPath(current.pathname) ||
         /(^|\.)login\.microsoftonline\.com$/.test(current.hostname) ||
         /(^|\.)accounts\.google\.com$/.test(current.hostname)) {
       return no('already-login');
@@ -159,6 +190,16 @@
     }
     if (isMarketingUrl(service, s.url)) {
       return { url: service.signInUrl, decision: 'marketing-url' };
+    }
+    // Neznámá cesta na hostu služby bez composeru (www.copilot.com
+    // marketing, /login-help, jiná landing) není chat: panel má
+    // jít na přihlašovací vstup, který po přihlášení vrátí chat.
+    // Známá chat cesta a jistě přihlášený stav se nenutí; cizí
+    // host (OAuth prostředník apod.) taky ne.
+    if (!isChatPath(current.pathname) &&
+        serviceHosts(service).has(normalizeHost(current.hostname)) &&
+        (!auth || auth.state !== 'in')) {
+      return { url: service.signInUrl, decision: 'no-composer-path' };
     }
     if (!auth || auth.state !== 'out') {
       return no(`auth-${auth ? auth.state : 'unknown'}`);
@@ -177,6 +218,7 @@
 
   const api = { classifyAuth, linkButtonHidden, signInRedirectUrl,
     signInRedirectDecision, isMarketingUrl, isStoreUrl,
+    isLoginPath, isChatPath, normalizeHost,
     GUEST_OK: [...GUEST_OK] };
   if (typeof window !== 'undefined') window.PolyMindAuth = api;
   if (typeof module !== 'undefined' && module.exports) {

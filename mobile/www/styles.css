@@ -450,6 +450,8 @@ webview { display: flex; width: 100%; height: 100%; min-height: 0; border: 0; ba
 }
 #history-search:focus { outline: none; border-color: #7c3aed; }
 #history-list { display: flex; flex-direction: column; gap: 6px; }
+#history-note { margin: 0 0 8px; color: #fbbf24; font-size: 13px; }
+#history-note[hidden] { display: none; }
 .history-empty { color: #8b93a5; font-size: 13.5px; padding: 6px 2px; }
 .history-row {
   display: flex;
@@ -733,6 +735,8 @@ webview { display: flex; width: 100%; height: 100%; min-height: 0; border: 0; ba
   color: #e8eaf0; font-size: 15px;
 }
 #link-error { margin: 0; color: #fca5a5; font-size: 13px; }
+#link-host { margin: 0; color: #fbbf24; font-size: 13px; overflow-wrap: anywhere; }
+#link-host[hidden], #link-error[hidden] { display: none; }
 #link-actions { display: flex; align-items: center; gap: 10px; }
 #link-actions button { padding: 10px 18px; border-radius: 999px; }
 #link-open {

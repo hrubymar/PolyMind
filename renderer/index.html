@@ -84,6 +84,7 @@
         <input id="link-input" type="url" inputmode="url" autocomplete="off"
           autocapitalize="off" spellcheck="false"
           data-i18n-placeholder="openLinkPlaceholder" placeholder="Paste the link here…">
+        <p id="link-host" role="alert" hidden></p>
         <p id="link-error" role="alert" hidden></p>
         <div id="link-actions">
           <button id="link-paste" data-i18n="openLinkPaste">Paste</button>
@@ -227,6 +228,7 @@
             <input id="history-search" type="search" data-i18n-placeholder="historySearch" placeholder="Search history…">
             <button id="history-clear" data-i18n="clearHistory">Clear history</button>
           </div>
+          <p id="history-note" role="status" hidden></p>
           <div id="history-list"></div>
         </section>
         <div id="composer-wrap">

@@ -21,6 +21,7 @@
   // pravděpodobně jen nadpis.
   const HEADING_ONLY_MAX_LENGTH = 160;
   const MAX_TIMELINE_LINES = 200;
+  const MAX_STUCK_LINES = 20;
 
   const DEFAULT_LABELS = {
     title: 'PolyMind diagnostic summary',
@@ -115,7 +116,27 @@
 
     const lines = [];
     const stuck = [];
-    const loadMs = [];
+    // Deduplikace „Kde se to zaseklo“: stejné selhání (AI + kolo
+    // + druh) se v logu může opakovat (retry, relay-failed po
+    // capture-failed) a souhrn ho nemá vypisovat víckrát.
+    const stuckKeys = new Set();
+    const addStuck = (entry, service, kind, generic = false) => {
+      const stuckTurn = inRelay ? turn : 0;
+      // Generické relay/arbiter selhání po konkrétním selhání
+      // téhož kola je jen jeho důsledek, ne další zaseknutí.
+      if (generic && stuck.some((item) => item.service === service &&
+          item.turn === stuckTurn)) return;
+      const key = `${service}|${stuckTurn}|${kind}`;
+      if (stuckKeys.has(key)) return;
+      stuckKeys.add(key);
+      stuck.push({ entry, service, turn: stuckTurn, kind });
+    };
+    // Doba načítání panelů průběžně (count/sum/max), ne pole:
+    // dlouhý log by jinak držel tisíce čísel a Math.max(...pole)
+    // umí přetéct zásobník argumentů.
+    let loadCount = 0;
+    let loadSum = 0;
+    let loadMax = 0;
     let turn = 0;
     let inRelay = false;
 
@@ -128,6 +149,11 @@
     for (const entry of entries) {
       switch (entry.event) {
         case 'app-start':
+          // Nový start aplikace ukončuje i případnou nedokončenou
+          // štafetu z předchozího běhu; další události nesmí
+          // dostat staré číslo kola.
+          inRelay = false;
+          turn = 0;
           push(entry, `${labels.appStart}` +
             (entry.version ? ` ${entry.version}` : '') +
             (entry.platform ? ` (${entry.platform})` : ''));
@@ -163,21 +189,27 @@
           } else {
             push(entry, `${name(entry.service)}: ${labels.sendFailed}` +
               `${via}${turnTag()}`);
-            stuck.push({ entry, service: entry.service, turn: inRelay ? turn : 0,
-              kind: labels.sendFailed });
+            addStuck(entry, entry.service, labels.sendFailed);
           }
           break;
         }
         case 'inject-failed':
           push(entry, `${name(entry.service)}: ${labels.injectFailed}` +
             turnTag());
-          stuck.push({ entry, service: entry.service, turn: inRelay ? turn : 0,
-            kind: labels.injectFailed });
+          addStuck(entry, entry.service, labels.injectFailed);
           break;
         case 'relay-capture': {
           const heading = isHeadingOnly(entry);
+          // Chybějící délky/bloky v logu se vynechají, ne
+          // vypíšou jako „undefined“.
+          const size = [
+            typeof entry.length === 'number'
+              ? `${entry.length} ${labels.chars}` : '',
+            typeof entry.blocks === 'number'
+              ? `${entry.blocks} ${labels.blocks}` : '',
+          ].filter(Boolean).join(', ');
           push(entry, `${name(entry.service)}: ${labels.capture}` +
-            ` ${entry.length} ${labels.chars}, ${entry.blocks} ${labels.blocks}` +
+            (size ? ` ${size}` : '') +
             (typeof entry.waitMs === 'number'
               ? `, ${labels.wait} ${Math.round(entry.waitMs / 1000)} s` : '') +
             (heading ? ` ⚠ ${labels.headingOnly}` : '') + turnTag());
@@ -189,8 +221,7 @@
               ? `, ${labels.wait} ${Math.round(entry.waitMs / 1000)} s` : '') +
             (typeof entry.lastLength === 'number'
               ? `, ${entry.lastLength} ${labels.chars}` : '') + turnTag());
-          stuck.push({ entry, service: entry.service, turn: inRelay ? turn : 0,
-            kind: labels.captureFailed });
+          addStuck(entry, entry.service, labels.captureFailed);
           break;
         case 'relay-done':
           push(entry, labels.relayDone);
@@ -203,11 +234,7 @@
         case 'relay-failed':
           push(entry, `${labels.relayFailed} ✗ ${name(entry.service)}` +
             turnTag());
-          if (!stuck.some((s) => s.service === entry.service &&
-              s.turn === (inRelay ? turn : 0))) {
-            stuck.push({ entry, service: entry.service,
-              turn: inRelay ? turn : 0, kind: labels.relayFailed });
-          }
+          addStuck(entry, entry.service, labels.relayFailed, true);
           inRelay = false;
           break;
         case 'arbiter-start': {
@@ -233,8 +260,7 @@
           break;
         case 'arbiter-failed':
           push(entry, `${labels.arbiterFailed} ✗ ${name(entry.service)}`);
-          stuck.push({ entry, service: entry.service, turn: 0,
-            kind: labels.arbiterFailed });
+          addStuck(entry, entry.service, labels.arbiterFailed, true);
           break;
         case 'continue-extract':
           push(entry, `${labels.handover}: ${name(entry.from)} → ` +
@@ -244,7 +270,9 @@
           break;
         case 'panel-load-ms':
           if (typeof entry.ms === 'number' && entry.ms >= 0) {
-            loadMs.push(entry.ms);
+            loadCount++;
+            loadSum += entry.ms;
+            if (entry.ms > loadMax) loadMax = entry.ms;
           }
           break;
         default:
@@ -254,12 +282,12 @@
 
     const out = [labels.title, ''];
     if (options.truncated) out.push(`⚠ ${labels.truncated}`, '');
-    if (loadMs.length) {
-      const avg = loadMs.reduce((a, b) => a + b, 0) / loadMs.length;
+    if (loadCount) {
+      const avg = loadSum / loadCount;
       out.push(labels.panelLoad
         .replace('{avg}', (avg / 1000).toFixed(1))
-        .replace('{max}', (Math.max(...loadMs) / 1000).toFixed(1))
-        .replace('{count}', String(loadMs.length)), '');
+        .replace('{max}', (loadMax / 1000).toFixed(1))
+        .replace('{count}', String(loadCount)), '');
     }
     if (!lines.length) {
       out.push(labels.noEvents);
@@ -273,17 +301,20 @@
     }
     if (stuck.length) {
       out.push('', `${labels.stuck}:`);
-      for (const item of stuck) {
+      for (const item of stuck.slice(-MAX_STUCK_LINES)) {
         out.push(`- ${formatTime(item.entry.at)} ${name(item.service)}` +
           (item.turn ? `, ${labels.stuckTurn} ${item.turn}` : '') +
           `: ${item.kind}`);
+      }
+      if (stuck.length > MAX_STUCK_LINES) {
+        out.push(`… ${stuck.length - MAX_STUCK_LINES} ${labels.omitted}`);
       }
     }
     return out.join('\n');
   }
 
   const api = { buildLogSummary, parseLine, isHeadingOnly,
-    HEADING_ONLY_MAX_LENGTH };
+    HEADING_ONLY_MAX_LENGTH, MAX_STUCK_LINES };
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = api;
   }

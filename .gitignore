@@ -1,3 +1,23 @@
 node_modules/
 dist/
 build/icon.png
+
+# Logy (včetně diagnostického polymind.log — obsahuje úryvky promptů)
+*.log
+polymind.log
+
+# Tajemství a podpisové klíče — nikdy do repozitáře, v žádné složce
+.env
+.env.*
+!.env.example
+*.jks
+*.p12
+*.pfx
+*.keystore
+
+# Sestavené mobilní balíčky (patří do GitHub Release, ne do gitu)
+*.apk
+*.ipa
+
+# Záznamy synchronizace Muse ↔ GitHub
+*.muse-github-snapshot-sync.json

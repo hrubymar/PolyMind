@@ -47,13 +47,48 @@
         (parsed.hostname !== 'localhost' && !parsed.hostname.includes('.'))) {
       return null;
     }
+    // Userinfo trik (https://cursor.com@evil.example/): skutečný
+    // host je až za @ a odkaz by v důvěryhodném panelu otevřel
+    // cizí stránku. Magic linky userinfo nikdy nenesou.
+    if (parsed.username || parsed.password) return null;
     return parsed.href;
+  }
+
+  // Rozbor odkazu pro UI: skutečný host a příznaky, podle kterých
+  // se neznámá / nezabezpečená doména nesmí načíst tiše do
+  // důvěryhodného panelu, ale až po potvrzení s viditelným hostem.
+  function inspectOpenUrl(input) {
+    const url = normalizeOpenUrl(input);
+    if (!url) {
+      // I odmítnutý odkaz může nést userinfo trik; host pro
+      // varování vytáhnout z hrubého parsování, když to jde.
+      try {
+        const raw = new URL(String(input || '').trim());
+        if (raw.username || raw.password) {
+          return { url: null, host: raw.hostname, scheme: raw.protocol,
+            userinfo: true, localhost: raw.hostname === 'localhost',
+            insecure: raw.protocol === 'http:' };
+        }
+      } catch { /* neparsovatelné */ }
+      return null;
+    }
+    const parsed = new URL(url);
+    return {
+      url,
+      host: parsed.hostname,
+      scheme: parsed.protocol,
+      userinfo: false,
+      localhost: parsed.hostname === 'localhost' ||
+        parsed.hostname === '127.0.0.1' || parsed.hostname === '::1',
+      insecure: parsed.protocol === 'http:',
+    };
   }
 
   // Panel pro odkaz podle domény: hostsMap je id -> seznam domén
   // (SERVICE_HOSTS v renderer.js), subdomény patří téže službě
   // (auth.cursor.com -> Cursor). Neznámá doména vrací null a
-  // volající použije aktuální panel.
+  // volající ji smí otevřít až po potvrzení s viditelným hostem
+  // (inspectOpenUrl), ne tiše v aktuálním panelu.
   function serviceIdForUrl(hostsMap, url) {
     let hostname;
     try {
@@ -88,12 +123,14 @@
     }
     try {
       const parsed = new URL(text);
-      return STORE_HOSTS.some((host) => parsed.hostname === host ||
-        parsed.hostname.endsWith(`.${host}`));
+      const hostname = parsed.hostname.replace(/\.+$/, '');
+      return STORE_HOSTS.some((host) => hostname === host ||
+        hostname.endsWith(`.${host}`));
     } catch { return false; }
   }
 
-  const api = { normalizeOpenUrl, serviceIdForUrl, isAppStoreUrl };
+  const api = { normalizeOpenUrl, inspectOpenUrl, serviceIdForUrl,
+    isAppStoreUrl };
   if (typeof window !== 'undefined') window.PolyMindLink = api;
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = api;

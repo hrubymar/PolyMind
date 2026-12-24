@@ -27,7 +27,7 @@
       "target": "nsis"
     }
   },
-  "description": "PolyMind — Many minds, one workspace. Devět AI, GitHub a Azure DevOps v jednom okně.",
+  "description": "PolyMind — Many minds, one workspace. Nine AIs, GitHub and Azure DevOps in one window.",
   "devDependencies": {
     "electron": "^45.8.2",
     "electron-builder": "^26.18.0"
@@ -43,9 +43,10 @@
     "predist": "node scripts/generate-icon.js",
     "predist:linux": "node scripts/generate-icon.js",
     "predist:win": "node scripts/generate-icon.js",
-    "start": "electron ."
+    "start": "electron .",
+    "test": "node --test \"scripts/*.test.mjs\" \"mobile/scripts/mobile-adapter.test.mjs\""
   },
-  "version": "1.5.18",
+  "version": "1.5.19",
   "homepage": "https://github.com/hrubymar/PolyMind",
   "engines": {
     "node": ">=26"

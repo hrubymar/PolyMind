@@ -127,4 +127,63 @@ const loadSummary = buildLogSummary([
 ].join('\n'), { labels, names });
 assert.match(loadSummary, /Panel loading: avg 2\.0 s, max 3\.0 s \(2 loads\)/);
 
+
+// --- Deduplikace selhání, strop seznamu, app-start reset ---
+{
+  const lines = [
+    { at: '2026-12-24T10:00:00Z', event: 'relay-start',
+      style: 'debate', rounds: 2, services: ['kimi', 'deepseek'] },
+    { at: '2026-12-24T10:00:01Z', event: 'relay-turn', service: 'kimi' },
+    // Stejné selhání třikrát (retry) + generické relay-failed:
+    { at: '2026-12-24T10:00:02Z', event: 'send-result',
+      service: 'kimi', ok: false },
+    { at: '2026-12-24T10:00:03Z', event: 'send-result',
+      service: 'kimi', ok: false },
+    { at: '2026-12-24T10:00:04Z', event: 'send-result',
+      service: 'kimi', ok: false },
+    { at: '2026-12-24T10:00:05Z', event: 'relay-failed', service: 'kimi' },
+    // Restart aplikace uprostřed štafety: další selhání nesmí
+    // dostat staré číslo kola.
+    { at: '2026-12-24T10:01:00Z', event: 'app-start', version: '1.5.18' },
+    { at: '2026-12-24T10:01:05Z', event: 'send-result',
+      service: 'deepseek', ok: false },
+    // Capture bez délek: žádné „undefined“ v souhrnu.
+    { at: '2026-12-24T10:01:06Z', event: 'relay-capture',
+      service: 'kimi' },
+  ].map((entry) => JSON.stringify(entry)).join('\n');
+  const text = buildLogSummary(lines, { labels, names });
+  const stuckSection = text.split('Kde se to zaseklo:')[1] || '';
+  assert.equal((stuckSection.match(/Kimi K3, kolo 1: ODESLÁNÍ SELHALO/g) || []).length, 1,
+    'stejné selhání se v seznamu neopakuje');
+  assert.ok(!stuckSection.includes('relay failed'),
+    'generické relay-failed po konkrétním selhání se nepřidává');
+  assert.match(stuckSection, /DeepSeek: ODESLÁNÍ SELHALO/,
+    'po app-start selhání nemá staré číslo kola');
+  assert.ok(!text.includes('undefined'),
+    'chybějící délky se nevypisují jako undefined');
+}
+
+// Strop seznamu zaseknutí + mnoho panel-load-ms (max bez spreadu).
+{
+  const lines = [];
+  for (let i = 0; i < 30; i++) {
+    lines.push(JSON.stringify({
+      at: '2026-12-24T10:00:00Z', event: 'send-result',
+      service: `svc${i}`, ok: false,
+    }));
+  }
+  for (let i = 0; i < 5000; i++) {
+    lines.push(JSON.stringify({
+      at: '2026-12-24T10:00:00Z', event: 'panel-load-ms',
+      ms: i === 4999 ? 9000 : 100,
+    }));
+  }
+  const text = buildLogSummary(lines.join('\n'), { labels, names });
+  const stuckLines = text.split('\n')
+    .filter((line) => line.startsWith('- '));
+  assert.equal(stuckLines.length, 20, 'seznam zaseknutí má strop 20');
+  assert.match(text, /10 older events omitted/);
+  assert.match(text, /Panel loading: avg 0\.1 s, max 9\.0 s \(5000 loads\)/);
+}
+
 console.log('logsummary.test.mjs: OK');

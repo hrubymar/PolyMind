@@ -1,0 +1,160 @@
+# NÁVRH desktop workflow — Martin ho vkládá ručně jako
+# .github/workflows/build.yml (přepsat stávající soubor; Muse
+# GitHub App nemá oprávnění workflows, takže ho tam Iris pushnout
+# nemůže). Zdroj návrhu: docs/workflow-desktop.yml.
+#
+# Dokud se nevloží, běží starý build.yml: artifacty a titulek
+# releasu se jmenují MyAIClient, testy v CI neběží a push bez bumpu
+# verze tiše přeskočí vytvoření releasu (nové instalátory se do
+# existujícího releasu nedostanou, ale ani se to nepozná).
+#
+# Co tenhle návrh dělá jinak:
+# - před buildem běží kořenové testy (npm test),
+# - Linux build musí vyrobit AppImage I .deb, jinak spadne
+#   (chybějící .deb se dřív schovalo za existující AppImage),
+# - release se zakládá jen pro verzi z package.json a jen z tohohle
+#   commitu; když release v<verze> už existuje z jiného commitu
+#   (push bez bumpu verze), job spadne s hláškou místo smíchání
+#   instalátorů z různých commitů do jednoho releasu,
+# - contents: write má jen release job, buildy běží read-only,
+# - každý job má timeout.
+name: Build
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: npm
+      - run: npm ci
+      - name: Testy (kořen repozitáře)
+        run: npm test
+
+  build:
+    needs: test
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: npm
+      - run: npm ci
+      - run: npm run dist
+      # Každá platforma musí vyrobit všechny svoje instalátory.
+      # if-no-files-found u upload-artifact tohle nehlídá: stačí mu
+      # jeden nalezený soubor, takže chybějící .deb vedle AppImage
+      # by prošel.
+      - name: Ověřit instalátory pro tuhle platformu
+        shell: bash
+        run: |
+          version=$(node -p "require('./package.json').version")
+          ls -la dist
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            test -f "dist/PolyMind.Setup.$version.exe" || {
+              echo "::error::Chybí dist/PolyMind.Setup.$version.exe"; exit 1; }
+          else
+            test -f "dist/PolyMind-$version.AppImage" || {
+              echo "::error::Chybí dist/PolyMind-$version.AppImage"; exit 1; }
+            test -f "dist/polymind_${version}_amd64.deb" || {
+              echo "::error::Chybí dist/polymind_${version}_amd64.deb (AppImage sama nestačí)"; exit 1; }
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PolyMind-${{ matrix.os }}
+          path: |
+            dist/*.exe
+            dist/*.AppImage
+            dist/*.deb
+          if-no-files-found: error
+          retention-days: 30
+
+  # Z hotových instalátorů vytvoří GitHub Release v<verze>, ze
+  # kterého si aplikace stahuje autoupdate. Android/iOS workflow na
+  # tenhle release čekají a přikládají do něj APK/IPA, ale jen když
+  # tag ukazuje na stejný commit jako jejich běh.
+  release:
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - name: Vytvořit release pro verzi z package.json
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          version=$(node -p "require('./package.json').version")
+          if ! printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::Verze '$version' v package.json není platné X.Y.Z."
+            exit 1
+          fi
+          # Všechny tři desktop instalátory musí být pohromadě;
+          # release bez některého z nich by autoupdate na té
+          # platformě nechal bez instalátoru.
+          for file in "artifacts/PolyMind.Setup.$version.exe" \
+                      "artifacts/PolyMind-$version.AppImage" \
+                      "artifacts/polymind_${version}_amd64.deb"; do
+            if [ ! -f "$file" ]; then
+              echo "::error::V artifactech chybí $file — release se nezakládá."
+              ls -la artifacts || true
+              exit 1
+            fi
+          done
+          if gh release view "v$version" >/dev/null 2>&1; then
+            tag_sha=$(gh api "repos/$GH_REPO/git/ref/tags/v$version" --jq '.object.sha')
+            tag_type=$(gh api "repos/$GH_REPO/git/ref/tags/v$version" --jq '.object.type')
+            if [ "$tag_type" = "tag" ]; then
+              tag_sha=$(gh api "repos/$GH_REPO/git/tags/$tag_sha" --jq '.object.sha')
+            fi
+            if [ "$tag_sha" != "$GITHUB_SHA" ]; then
+              echo "::error::Release v$version už existuje z commitu $tag_sha, ale tenhle běh je $GITHUB_SHA. Verze nebyla bumpnutá — instalátory se do cizího releasu nemíchají. Bumpni verzi v package.json (a mobile/package.json) a pushni znovu."
+              exit 1
+            fi
+            echo "Release v$version už existuje z tohohle commitu (opakovaný běh), nahrávám instalátory znovu."
+            gh release upload "v$version" \
+              "artifacts/PolyMind.Setup.$version.exe" \
+              "artifacts/PolyMind-$version.AppImage" \
+              "artifacts/polymind_${version}_amd64.deb" \
+              --clobber
+            exit 0
+          fi
+          gh release create "v$version" \
+            "artifacts/PolyMind.Setup.$version.exe" \
+            "artifacts/PolyMind-$version.AppImage" \
+            "artifacts/polymind_${version}_amd64.deb" \
+            --target "$GITHUB_SHA" \
+            --title "PolyMind $version" \
+            --notes "Automaticky sestaveno z commitu $GITHUB_SHA. Nainstalovaná aplikace si aktualizace stahuje sama z těchto releases. Android APK se přikládá zvlášť; iOS IPA zatím není (iOS build v CI selhává)."

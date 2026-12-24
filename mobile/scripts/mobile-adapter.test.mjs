@@ -22,11 +22,16 @@ const mobileJs = readFileSync(
   'utf8');
 
 function makeWorld({ withBridge = true, platform = 'android',
-                     desktopSite = true, engineUA = null } = {}) {
+                     desktopSite = true, engineUA = null,
+                     onMethod = null } = {}) {
   const calls = [];
   const listeners = {};
   const nativePromise = async (pluginName, method, options) => {
     calls.push([method, options, pluginName]);
+    if (onMethod) {
+      const custom = await onMethod(method, options);
+      if (custom !== undefined) return custom;
+    }
     if (method === 'eval') {
       // Nativní strana vrací JSON řetězec výsledku; skript
       // rendereru sám vrací JSON řetězec.
@@ -59,7 +64,13 @@ function makeWorld({ withBridge = true, platform = 'android',
     }
     appendChild(child) { this.children.push(child); return child; }
     append(...children) { this.children.push(...children); }
-    querySelector() { return new FakeElement('input'); }
+    querySelector(selector) {
+      this.queryCache = this.queryCache || {};
+      if (!this.queryCache[selector]) {
+        this.queryCache[selector] = new FakeElement('input');
+      }
+      return this.queryCache[selector];
+    }
     addEventListener(name, handler) {
       (this.listeners[name] = this.listeners[name] || []).push(handler);
     }
@@ -72,7 +83,7 @@ function makeWorld({ withBridge = true, platform = 'android',
     }
     focus() {}
     blur() {}
-    click() {}
+    click() { this.clickCount = (this.clickCount || 0) + 1; }
   }
 
   const elements = {};
@@ -81,12 +92,20 @@ function makeWorld({ withBridge = true, platform = 'android',
     activeElement: null,
     createElement: (tag) => new FakeElement(tag),
     getElementById: (id) => elements[id] || null,
-    querySelector: () => null,
+    querySelector: (selector) => selector.includes('data-section-panel')
+      ? (elements.generalPanel = elements.generalPanel
+          || new FakeElement('div'))
+      : null,
     addEventListener: () => {},
     hidden: false,
   };
   // Overlay prvky existují a jsou schované (žádný overlay otevřený).
-  for (const id of ['settings-backdrop', 'arbiter-backdrop', 'polymind-column']) {
+  for (const id of ['settings-backdrop', 'arbiter-backdrop',
+                    'polymind-column', 'summary-backdrop',
+                    'log-backdrop', 'link-backdrop',
+                    'summary-close', 'settings-close', 'log-close',
+                    'link-close', 'arbiter-results-close',
+                    'polymind-close']) {
     elements[id] = new FakeElement('div');
     elements[id].hidden = true;
   }
@@ -150,7 +169,9 @@ function makeWorld({ withBridge = true, platform = 'android',
     },
     Event: class Event { constructor(type) { this.type = type; } },
     setInterval: () => 0,
+    clearInterval: () => {},
     setTimeout,
+    clearTimeout,
     fetch: async () => ({ ok: false }),
     console,
   });
@@ -394,7 +415,7 @@ test('nativní pluginy: popup pozadí panelu nejde dopředu', () => {
   assert.doesNotMatch(swift,
     /if visible \{\s*\n\s*popup\.superview\?\.bringSubviewToFront\(popup\)/);
   assert.match(swift, /front\s*\n?\s*\? self\.zFrontPopup : self\.zBackgroundPopup/);
-  assert.match(swift, /panelId == frontId/);
+  assert.match(swift, /id == frontId/);
 });
 
 test('otevřít odkaz: validace URL a směrování podle domény', () => {
@@ -465,7 +486,7 @@ test('otevřít odkaz: dialog, tlačítko a Android intent filter', () => {
   assert.match(renderer, /function openExternalLink/);
   const mobile = read('renderer', 'mobile.js');
   assert.match(mobile, /link-backdrop/, 'dialog je overlay i pro mobil');
-  assert.match(mobile, /addListener\('openLink'/);
+  assert.match(mobile, /addListenerLogged\('openLink'/);
   // Android: intent filter v generovaném manifestu + předání URL.
   const prepare = read('mobile', 'scripts', 'prepare-native.mjs');
   assert.match(prepare, /android\.intent\.action\.VIEW/);
@@ -478,8 +499,9 @@ test('otevřít odkaz: dialog, tlačítko a Android intent filter', () => {
     'PolyMindWebViewsPlugin.java');
   assert.match(plugin, /notifyListeners\("openLink", event, true\)/,
     'retained event: odkaz dorazí právě jednou i ze studeného startu');
-  // sync-www musí link.js kopírovat do mobilního buildu.
-  assert.match(read('mobile', 'scripts', 'sync-www.mjs'), /'link\.js'/);
+  // sync-www seznam odvozuje z index.html, link.js se kopíruje.
+  assert.match(read('mobile', 'scripts', 'sync-www.mjs'),
+    /collectEntries/);
 });
 
 test('detekce přihlášení: klasifikace signálů a skrytí tlačítka odkazu', () => {
@@ -612,7 +634,8 @@ test('detekce přihlášení: klasifikace signálů a skrytí tlačítka odkazu'
   // klasifikuje a skrývá tlačítko, přechody loguje.
   const indexHtml = read('renderer', 'index.html');
   assert.ok(indexHtml.indexOf('auth.js') < indexHtml.indexOf('renderer.js'));
-  assert.match(read('mobile', 'scripts', 'sync-www.mjs'), /'auth[.]js'/);
+  assert.match(read('mobile', 'scripts', 'sync-www.mjs'),
+    /collectEntries/);
   const renderer = read('renderer', 'renderer.js');
   assert.match(renderer, /PolyMindAuth[.]classifyAuth/);
   assert.match(renderer, /linkButtonHidden/);
@@ -866,6 +889,251 @@ test('probe watchdog: načtená stránka se znovu nenačítá, prázdná ano', (
   // Ještě se načítající stránka bez textu se nereloaduje.
   assert.equal(isBlankProbe({ href: 'https://grok.com/',
     ready: 'loading', text: 0, composer: false }), false);
+  // Během probíhající navigace about:blank/prázdno není důvod
+  // k reloadu (zrušil by navigaci).
+  assert.equal(isBlankProbe({ href: 'about:blank', ready: 'loading',
+    text: 0, composer: false }, true), false);
+  assert.equal(isBlankProbe({ href: 'https://claude.ai/',
+    ready: 'complete', text: 0, composer: false }, true), false);
   // Poškozený výsledek = prázdný probe, ne pád.
   assert.equal(Object.keys(parseProbeResult('není json')).length, 0);
+});
+
+test('diagnostický souhrn: overlay schová panely, Zpět ho zavře první', async () => {
+  // Regrese auditu: summary-backdrop nebyl v overlayOpen ani
+  // v back handleru, takže souhrn zůstal uvězněný pod nativním
+  // panelem a Zpět místo něj zavíralo nastavení/panel.
+  const { window, calls, listeners, elements } = makeWorld();
+  const view = window.PolyMindMobile.createView(
+    { id: 'claude', name: 'Claude' }, 'https://claude.ai/');
+  await view.executeJavaScript('1');
+  window.PolyMindMobile.syncBounds();
+  assert.equal(window.PolyMindMobile._overlayOpen(), false);
+
+  // Souhrn otevřený nad nastavením (otevírá se z něj).
+  elements['settings-backdrop'].hidden = false;
+  elements['summary-backdrop'].hidden = false;
+  assert.equal(window.PolyMindMobile._overlayOpen(), true);
+  calls.length = 0;
+  window.PolyMindMobile.syncBounds();
+  const bounds = calls.filter(([name]) => name === 'setBounds')
+    .map(([, args]) => args);
+  assert.ok(bounds.length > 0);
+  for (const args of bounds) {
+    assert.equal(args.visible, false, 'panel pod souhrnem skrytý');
+  }
+
+  // Zpět zavře nejdřív souhrn, nastavení zůstává.
+  listeners.backButton();
+  assert.equal(elements['summary-close'].clickCount, 1);
+  assert.equal(elements['settings-close'].clickCount || 0, 0);
+  elements['summary-backdrop'].hidden = true;
+  listeners.backButton();
+  assert.equal(elements['settings-close'].clickCount, 1);
+
+  // Všechny backdropy z index.html musí být v OVERLAY_IDS.
+  const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
+  const indexHtml = readFileSync(join(root, 'renderer', 'index.html'),
+    'utf8');
+  const mobile = readFileSync(join(root, 'renderer', 'mobile.js'), 'utf8');
+  for (const match of indexHtml.matchAll(/id="([a-z-]+-backdrop)"/g)) {
+    assert.ok(mobile.includes(`'${match[1]}'`),
+      `${match[1]} musí být overlay pro mobilní panely`);
+  }
+});
+
+test('pozadí pod HTML, dokud aktivní panel není vytvořený', async () => {
+  const { window, calls } = makeWorld();
+  const grok = window.PolyMindMobile.createView(
+    { id: 'grok', name: 'Grok' }, 'https://grok.com/');
+  const claude = window.PolyMindMobile.createView(
+    { id: 'claude', name: 'Claude' }, 'https://claude.ai/');
+  await grok.executeJavaScript('1'); // grok vytvořený, claude líný
+  // Přepnutí na nevytvořený claude: grok nesmí zakrýt jeho
+  // placeholder/chybovou hlášku ani brát kliky.
+  grok.rect = { x: 0, y: 0, width: 0, height: 0 };
+  grok.offsetParent = null;
+  claude.rect = { x: 0, y: 100, width: 390, height: 600 };
+  claude.offsetParent = {};
+  calls.length = 0;
+  window.PolyMindMobile.syncBounds();
+  const grokBounds = calls.filter(([name, args]) =>
+    name === 'setBounds' && args.id === 'grok').at(-1);
+  assert.ok(grokBounds, 'grok dostane setBounds');
+  assert.equal(grokBounds[1].behindUi, true,
+    'pozadí jde pod HTML UI, dokud aktivní panel nevznikne');
+  assert.equal(grokBounds[1].front, false);
+});
+
+test('reset během create doběhne s novou URL', async () => {
+  // Create trvá 60 ms; reset přijde uprostřed. Destroy nesmí
+  // minout a nový panel musí startovat na domovské URL.
+  let createCount = 0;
+  const { window, calls } = makeWorld({
+    onMethod: async (method) => {
+      if (method === 'create') {
+        createCount++;
+        if (createCount === 1) {
+          await new Promise((resolve) => setTimeout(resolve, 60));
+        }
+        return {};
+      }
+      return undefined;
+    },
+  });
+  const view = window.PolyMindMobile.createView(
+    { id: 'chatgpt', name: 'ChatGPT' }, 'https://chatgpt.com/c/stuck');
+  const sending = view.executeJavaScript('1').catch(() => null);
+  const resetting = view.resetPanel('https://chatgpt.com/');
+  await resetting;
+  await sending;
+  const methods = calls.map(([name]) => name);
+  const creates = calls.filter(([name]) => name === 'create');
+  assert.equal(creates.length, 2, 'create před resetem i po něm');
+  assert.equal(creates[1][1].url, 'https://chatgpt.com/',
+    'druhý create startuje na domovské URL');
+  assert.ok(methods.indexOf('destroy') > methods.indexOf('create'),
+    'destroy až po doběhnutí prvního create');
+  assert.ok(methods.lastIndexOf('create') > methods.indexOf('destroy'),
+    'nový create až po destroy');
+  assert.equal(view.getURL(), 'https://chatgpt.com/');
+  assert.equal(view.isCreated(), true);
+});
+
+test('sync-www: seznam se odvozuje z index.html', async () => {
+  const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
+  const { collectEntries } = await import('./sync-www.mjs');
+  const indexHtml = readFileSync(join(root, 'renderer', 'index.html'),
+    'utf8');
+  const entries = collectEntries(indexHtml);
+  // Každý skript z indexu (kromě generovaného version.js) je
+  // v seznamu a soubor v rendereru existuje.
+  for (const match of indexHtml.matchAll(/<script[^>]+src="([^"]+)"/g)) {
+    if (match[1] === 'version.js') {
+      assert.ok(!entries.includes('version.js'),
+        'version.js se generuje, nekopíruje');
+    } else {
+      assert.ok(entries.includes(match[1]),
+        `${match[1]} musí být v sync-www seznamu`);
+    }
+  }
+  assert.ok(entries.includes('styles.css'));
+  assert.ok(!entries.includes('tooltip.js'),
+    'desktopový tooltip se nekopíruje');
+  // Nový skript v indexu se do seznamu dostane sám.
+  assert.ok(collectEntries(
+    '<script src="novy.js"></script>').includes('novy.js'));
+});
+
+test('přepínač desktopového webu nereloaduje rušný panel', async () => {
+  let busy = true;
+  const { window, calls, elements } = makeWorld({
+    onMethod: async (method, options) => {
+      if (method === 'eval' && options.script.includes('draft')) {
+        return { value: JSON.stringify(JSON.stringify(
+          { draft: busy, generating: false })) };
+      }
+      return undefined;
+    },
+  });
+  const view = window.PolyMindMobile.createView(
+    { id: 'claude', name: 'Claude' }, 'https://claude.ai/');
+  await view.executeJavaScript('1');
+  // Přepnout na mobilní web: panel má rozepsaný text, reload
+  // se musí odložit.
+  const group = elements.generalPanel.children.at(-1);
+  const box = group.querySelector('#mobile-desktop-site');
+  box.checked = false;
+  calls.length = 0;
+  for (const handler of box.listeners.change || []) handler();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(calls.filter(([name]) => name === 'setUserAgent').length,
+    0, 'rušný panel se nereloaduje');
+  // Až bude klidný, odložené přepnutí se použije jen pro něj.
+  busy = false;
+  await window.PolyMindMobile._checkPendingUserAgent(
+    { svc: { id: 'claude' }, created: true, pendingUserAgent: true,
+      appliedDesktopSite: true });
+  const uaCalls = calls.filter(([name]) => name === 'setUserAgent');
+  assert.equal(uaCalls.length, 1);
+  assert.equal(uaCalls[0][1].ids.length, 1);
+  assert.equal(uaCalls[0][1].ids[0], 'claude');
+});
+
+test('mobilní audit: nativní pojistky Android+iOS', () => {
+  const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
+  const read = (...parts) => readFileSync(join(root, ...parts), 'utf8');
+  const java = read('mobile', 'native', 'android',
+    'PolyMindWebViewsPlugin.java');
+  const swift = read('mobile', 'native', 'ios',
+    'PolyMindWebViewsPlugin.swift');
+  const prepare = read('mobile', 'scripts', 'prepare-native.mjs');
+  const mobile = read('renderer', 'mobile.js');
+
+  // Kamera/mikrofon jen známé originy, Android jen s oprávněním.
+  assert.match(java, /isMediaOriginAllowed/);
+  assert.match(java, /media-permission-denied/);
+  assert.match(java, /grantAllowedMedia/);
+  assert.match(swift, /isMediaOriginAllowed/);
+  assert.match(swift, /decisionHandler\(\.deny\)/);
+
+  // Logování URL jen scheme+host, nikdy celá URL s tokenem.
+  assert.match(java, /safeUrl\(url\)/);
+  assert.doesNotMatch(java, /nativeLog\([^)]*\+ url\)/);
+  assert.doesNotMatch(java, /nativeLog\([^)]*\+ target/);
+  assert.match(swift, /safeUrl\(url\)/);
+  assert.doesNotMatch(swift, /url\.absoluteString\) via/);
+
+  // Popup: zavírací tlačítko, zásobník, Zpět popup první.
+  assert.match(java, /panel-popup-close/);
+  assert.match(java, /closePopup\(instance\.frontId, popup, "back"\)/);
+  assert.match(java, /computeIfAbsent\(id, k -> new ArrayList<>\(\)\)/);
+  assert.match(swift, /makePopup/);
+  assert.match(swift, /target=_blank|targetFrame == nil/);
+
+  // ERR_ABORTED a iOS chybová stránka.
+  assert.match(java, /ERR_ABORTED/);
+  assert.match(swift, /showErrorPage/);
+  assert.match(swift, /WKDownloadDelegate/);
+
+  // Externí schémata/stahování.
+  assert.match(java, /external-scheme-blocked/);
+  assert.match(java, /download-blocked/);
+  assert.match(java, /hasGesture/);
+  assert.match(swift, /external-scheme-blocked/);
+
+  // Update: redirect hosty, validate před instalátorem, TTL.
+  assert.match(java, /update redirect to untrusted host/);
+  assert.match(java, /PENDING_INSTALL_TTL_MS/);
+  assert.match(java, /restorePendingInstall/);
+
+  // Log integrita a destroy evalů.
+  assert.match(java, /logExecutor/);
+  assert.match(java, /rotateLogIfNeeded/);
+  assert.match(java, /rejectPendingEvals/);
+  assert.match(swift, /logQueue/);
+  assert.match(swift, /rejectPendingEvals/);
+
+  // Identita: žádný cizí model, document-start se nehromadí.
+  assert.doesNotMatch(java, /Pixel 8/);
+  assert.match(java, /modelFromUserAgent/);
+  assert.match(java, /documentStartScripts/);
+  assert.match(swift, /applyTouchIdentity/);
+  assert.doesNotMatch(mobile, /Pixel 8/);
+
+  // prepare-native: idempotence, backup, splash, ikony.
+  assert.match(prepare, /seenPermissions/);
+  assert.match(prepare, /android\.hardware\.camera/);
+  assert.match(prepare, /fullBackupContent/);
+  assert.match(prepare, /app_webview/);
+  assert.match(prepare, /windowSplashScreenBackground/);
+  assert.match(prepare, /compositeIcon\(1024/);
+  assert.match(prepare, /ic_launcher_background">#0B0E17|#0B0E17/);
+
+  // engines + dedupe magic linku + chyby listenerů.
+  const pkg = JSON.parse(read('mobile', 'package.json'));
+  assert.equal(pkg.engines.node, '>=24');
+  assert.match(mobile, /open-link-duplicate-ignored/);
+  assert.match(java, /open-link-duplicate-ignored/);
+  assert.match(mobile, /listener-registration-failed/);
 });
