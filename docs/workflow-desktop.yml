@@ -92,7 +92,7 @@ jobs:
             dist/*.AppImage
             dist/*.deb
           if-no-files-found: error
-          retention-days: 30
+          retention-days: 3
 
   # Z hotových instalátorů vytvoří GitHub Release v<verze>, ze
   # kterého si aplikace stahuje autoupdate. Android/iOS workflow na

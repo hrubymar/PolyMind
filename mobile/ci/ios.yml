@@ -110,7 +110,7 @@ jobs:
           name: PolyMind-ios
           path: PolyMind-*-ios-unsigned.ipa
           if-no-files-found: error
-          retention-days: 30
+          retention-days: 3
 
   # IPA patří i do GitHub Release vedle desktop instalátorů. Release
   # zakládá desktop build, který může doběhnout později, proto se na
